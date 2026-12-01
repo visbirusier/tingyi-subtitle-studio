@@ -48,7 +48,7 @@
 在 Apple 芯片 Mac 上准备 Xcode Command Line Tools 和 uv，然后从仓库根目录运行构建脚本。
 
 ~~~sh
-./build.sh
+bash build.sh
 ~~~
 
 首次构建会下载模型、Python 运行时和依赖。生成的 `dist/听译字幕.app` 可以单独移动。项目固定了模型版本、校验值和 Python 库版本。[模型下载脚本](Tools/fetch_models.py) · [Python 依赖](requirements.lock)
