@@ -1,0 +1,21 @@
+Translation uses Tencent Hy-MT3-7B, licensed under the Apache License 2.0.
+The 6-bit MLX conversion is by NetProjects. See its NOTICE in Models/translate-hymt3-7b/.
+https://huggingface.co/tencent/Hy-MT3-7B
+https://huggingface.co/netprojects/Hy-MT3-7B-MLX-6bit
+
+Speech transcription and alignment use Qwen3-ASR and Qwen3-ForcedAligner.
+https://github.com/QwenLM/Qwen3-ASR
+
+Japanese transcription also uses ReazonSpeech k2 v2 under Apache License 2.0.
+https://huggingface.co/reazon-research/reazonspeech-k2-v2
+https://github.com/k2-fsa/sherpa-onnx
+
+The MLX model conversions and their revision IDs are listed in Tools/fetch_models.py in the project source.
+https://huggingface.co/mlx-community
+
+Silero VAD v6.2.1 is used for speech activity detection.
+https://github.com/snakers4/silero-vad/tree/v6.2.1
+
+The bundled FFmpeg 7.1 executable is from imageio-ffmpeg 0.6.0.
+https://github.com/imageio/imageio-ffmpeg
+https://github.com/FFmpeg/FFmpeg/tree/n7.1
