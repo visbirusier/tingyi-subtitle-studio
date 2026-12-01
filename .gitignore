@@ -1,0 +1,12 @@
+.build/
+dist/
+.venv/
+__pycache__/
+.DS_Store
+/示例/
+*.onnx
+*.gguf
+*.safetensors
+*.mp4
+*.mkv
+*.mov
