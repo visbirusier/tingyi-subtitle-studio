@@ -56,7 +56,8 @@ def unpack(wheel, root):
             if name.startswith("PySide6/"):
                 leaf = name.split("/", 1)[1]
                 if leaf.startswith("plugins/"):
-                    if leaf not in {"plugins/platforms/qwindows.dll", "plugins/platforms/qoffscreen.dll"}:
+                    if leaf not in {"plugins/platforms/qwindows.dll", "plugins/platforms/qoffscreen.dll",
+                                    "plugins/imageformats/qjpeg.dll", "plugins/imageformats/qico.dll"}:
                         continue
                 elif leaf.startswith("Qt"):
                     if leaf not in {f"Qt{x}.pyd" for x in QT} | {f"Qt6{x}.dll" for x in QT}:
@@ -129,10 +130,10 @@ def prepare():
     for dll in (native / "audio").glob("*.dll"):
         if dll.name.startswith(("msvcp", "vcruntime", "vcomp")):
             shutil.copy2(dll, native / "translation")
-    for name in ("main.py", "model_store.py", "models.json", "win_worker.py"):
+    for name in ("main.py", "monitor.py", "model_store.py", "models.json", "win_worker.py"):
         shutil.copy2(WIN / name, app)
     for name in ("worker.py", "media.py", "timing.py", "currency.py", "sounds.py",
-                 "project.py", "quality.py", "review.py", "review.html"):
+                 "project.py", "quality.py", "preview.py", "review.py", "review.html", "review.js"):
         shutil.copy2(ROOT / "Engine" / name, app)
     shutil.copy2(BUILD / "tingyi.ico", app)
     shutil.copy2(BUILD / "TingyiStudio.exe", PAYLOAD)
@@ -157,7 +158,7 @@ def release(compiler):
     (BUILD / "remove-files.nsh").write_text("\n".join(commands) + "\n", encoding="utf-8-sig")
     subprocess.run([compiler, "-V2", "-INPUTCHARSET", "UTF8", "-DBUILD=" + str(BUILD), str(WIN/"installer.nsi")],
                    check=True)
-    output = ROOT / "dist" / "听译字幕-1.3.0-Windows-x64-安装包.zip"
+    output = ROOT / "dist" / "听译字幕-1.4.0-Windows-x64-安装包.zip"
     output.parent.mkdir(exist_ok=True)
     temp = output.with_suffix(".tmp")
     with ZipFile(temp, "w", ZIP_STORED) as archive:

@@ -8,9 +8,10 @@ import threading
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
-                               QProgressBar, QPushButton, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from monitor import Monitor, WaveMark
 import model_store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,8 +53,8 @@ class Studio(QMainWindow):
         super().__init__()
         self.setWindowTitle("听译字幕")
         self.setWindowIcon(QIcon(str(ROOT / "app" / "tingyi.ico")))
-        self.resize(740, 575)
-        self.setMinimumWidth(620)
+        self.resize(1080, 635)
+        self.setMinimumSize(510, 470)
         self.setAcceptDrops(True)
         self.prefs = QSettings("TingyiStudio", "Desktop")
         local = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TingyiStudio" / "Models"
@@ -75,86 +76,145 @@ class Studio(QMainWindow):
         body = QWidget()
         self.setCentralWidget(body)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(32, 25, 32, 23)
-        layout.setSpacing(11)
-        title = QLabel("听译字幕")
-        title.setObjectName("title")
-        layout.addWidget(title)
-        self.drop = button("选择视频，或将文件拖到这里", self.pick_video)
-        self.drop.setObjectName("drop")
-        self.drop.setMinimumHeight(82)
-        layout.addWidget(self.drop)
-        form = QGridLayout()
-        form.setHorizontalSpacing(12)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        head = QHBoxLayout()
+        head.setContentsMargins(22, 11, 22, 11)
+        head.setSpacing(9)
+        head.addWidget(WaveMark())
+        name = QLabel("听译字幕")
+        name.setObjectName("brand")
+        head.addWidget(name)
+        head.addStretch()
+        self.badge = QLabel()
+        self.badge.setObjectName("sub")
+        head.addWidget(self.badge)
+        layout.addLayout(head)
+        self.panes = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.panes.setContentsMargins(0, 0, 0, 0)
+        self.panes.setSpacing(0)
+        layout.addLayout(self.panes, 1)
+        self.monitor = Monitor(ROOT, self.pick_video)
+        self.drop = self.monitor.screen
+        self.panes.addWidget(self.monitor, 8)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("inspector")
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(310)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel = QWidget()
+        panel.setObjectName("panel")
+        scroll.setWidget(panel)
+        self.panes.addWidget(scroll, 5)
+        side = QVBoxLayout(panel)
+        side.setContentsMargins(22, 18, 22, 18)
+        side.setSpacing(11)
+        side.addStretch(1)
+        self.heading = QLabel("影片设置")
+        self.heading.setObjectName("title")
+        side.addWidget(self.heading)
+        self.settings = QWidget()
+        form = QVBoxLayout(self.settings)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(7)
         self.language, self.mode = QComboBox(), QComboBox()
         for label, value in LANGUAGES.items():
             self.language.addItem(label, value)
         self.mode.addItem("保留原画质，可开关字幕", "selectable")
         self.mode.addItem("将字幕写入画面（MP4）", "burned")
-        for combo, key in ((self.language, "language"), (self.mode, "mode")):
+        for title, combo, key in (("原声语言", self.language, "language"), ("字幕输出", self.mode, "mode")):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(title))
+            row.addWidget(combo, 1)
+            form.addLayout(row)
+            combo.setAccessibleName(title)
             ix = combo.findData(self.prefs.value(key))
             if ix >= 0:
                 combo.setCurrentIndex(ix)
             combo.currentIndexChanged.connect(lambda _, c=combo, k=key: self.prefs.setValue(k, c.currentData()))
-        form.addWidget(QLabel("原声语言"), 0, 0)
-        form.addWidget(QLabel("字幕输出"), 0, 1)
-        form.addWidget(self.language, 1, 0)
-        form.addWidget(self.mode, 1, 1)
-        form.setColumnStretch(0, 1)
-        form.setColumnStretch(1, 2)
-        layout.addLayout(form)
         self.sound_labels = QCheckBox("用括号标注无对白时的声音")
         self.sound_labels.setChecked(self.prefs.value("soundLabels", True, type=bool))
         self.sound_labels.toggled.connect(self.sound_setting_changed)
-        layout.addWidget(self.sound_labels)
+        form.addWidget(self.sound_labels)
+        self.storage_button = QPushButton("存储位置…")
+        self.storage_button.setCheckable(True)
+        self.storage_button.setObjectName("link")
+        form.addWidget(self.storage_button, 0, Qt.AlignmentFlag.AlignLeft)
+        storage = QWidget()
+        folders = QVBoxLayout(storage)
+        folders.setContentsMargins(0, 0, 0, 0)
         def folder_row(label, initial, callback):
             row = QHBoxLayout()
             row.addWidget(QLabel(label))
             box = QLineEdit(initial)
             box.setReadOnly(True)
+            box.setMinimumWidth(30)
+            box.setAccessibleName(label)
             row.addWidget(box, 1)
-            select = button("更改…", callback)
-            row.addWidget(select)
-            layout.addLayout(row)
-            return box, select
+            choose = button("更改…", callback)
+            choose.setAccessibleName("更改" + label)
+            row.addWidget(choose)
+            folders.addLayout(row)
+            return box, choose
         self.out_path, self.change_output = folder_row("成片目录", self.output_dir or "与源视频相同", self.pick_output)
-        line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
-        layout.addWidget(line)
         self.model_path, self.change_models = folder_row("模型目录", str(self.models), self.pick_models)
-        model_row = QHBoxLayout()
+        self.storage_button.toggled.connect(storage.setVisible)
+        storage.hide()
+        form.addWidget(storage)
+        side.addWidget(self.settings)
         self.model_status = QLabel()
+        self.model_status.setObjectName("sub")
         self.model_status.setWordWrap(True)
+        side.addWidget(self.model_status)
         self.model_button = button("下载模型", self.download)
-        model_row.addWidget(self.model_status, 1)
-        model_row.addWidget(self.model_button)
-        layout.addLayout(model_row)
+        side.addWidget(self.model_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
         self.bar.setFormat("%p%")
         self.bar.setValue(0)
-        layout.addWidget(self.bar)
+        side.addWidget(self.bar)
         self.status = QLabel("请选择原视频。")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.status)
-        layout.addStretch()
-        actions = QHBoxLayout()
-        self.open_output = button("打开成片目录", self.reveal)
-        self.open_output.hide()
-        actions.addWidget(self.open_output)
-        self.edit_button = button("校对字幕…", self.open_editor)
-        actions.addWidget(self.edit_button)
-        actions.addStretch()
-        self.cancel = button("取消处理", self.cancel_job)
-        self.cancel.hide()
-        actions.addWidget(self.cancel)
+        side.addWidget(self.status)
         self.start = button("生成中文字幕", self.process)
         self.start.setObjectName("primary")
-        actions.addWidget(self.start)
-        layout.addLayout(actions)
+        side.addWidget(self.start)
+        self.cancel = button("取消处理", self.cancel_job)
+        side.addWidget(self.cancel)
+        self.edit_button = button("校对字幕…", self.open_editor)
+        side.addWidget(self.edit_button)
+        self.open_output = button("打开成片目录", self.reveal)
+        self.open_output.hide()
+        side.addWidget(self.open_output)
+        side.addStretch(1)
+        self.footer = QLabel()
+        self.footer.setObjectName("footer")
+        layout.addWidget(self.footer)
+        self.language.currentIndexChanged.connect(self.preview_language)
+        self.mode.currentIndexChanged.connect(self.update_footer)
         self.refresh()
+
+    def preview_language(self):
+        self.update_footer()
+        if self.selected:
+            self.monitor.load(self.selected, self.language.currentData())
+
+    def update_footer(self):
+        mode = "保留原画质" if self.mode.currentData() == "selectable" else "字幕写入画面"
+        sound = "  ·  声音用括号标注" if self.sound_labels.isChecked() else ""
+        self.footer.setText(f"{self.language.currentText()}  →  简体中文       /       {mode}{sound}")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "panes"):
+            narrow = self.width() < 760
+            self.panes.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)
+            self.panes.setStretch(0, 3 if narrow else 8)
+            self.panes.setStretch(1, 5)
 
     def sound_setting_changed(self, enabled):
         self.prefs.setValue("soundLabels", enabled)
@@ -165,6 +225,15 @@ class Studio(QMainWindow):
         files = model_store.required_files(self.sound_labels.isChecked())
         missing = sum(item["size"] for item in files if not model_store.verified(self.models / item["file"], item))
         ready = not missing
+        self.update_footer()
+        self.badge.setText("●  模型就绪" if ready else ("◌  正在下载模型" if self.down else "○  待下载模型"))
+        self.heading.setText("任务进度" if self.proc else ("模型下载" if self.down else ("字幕已生成" if self.last_output else "影片设置")))
+        self.bar.setVisible(bool(busy or self.last_output))
+        self.settings.setVisible(not busy)
+        self.model_button.setVisible(not ready and not self.proc)
+        self.model_status.setVisible(not ready and not self.proc)
+        self.start.setVisible(not busy)
+        self.edit_button.setVisible(not busy and bool(self.selected or self.prefs.value("lastReviewArgs")))
         if not self.down:
             amount = f"{missing / 1e6:.1f} MB" if missing < 1e9 else f"{missing / 1e9:.2f} GB"
             self.model_status.setText("模型已就绪，可以离线使用。" if ready else
@@ -186,7 +255,7 @@ class Studio(QMainWindow):
         if not path.is_file():
             return
         self.selected = path.resolve()
-        self.drop.setText(path.name + "\n点击更换视频")
+        self.monitor.load(self.selected, self.language.currentData())
         self.drop.setToolTip(str(self.selected))
         self.last_output = None
         self.open_output.hide()
@@ -416,6 +485,7 @@ class Studio(QMainWindow):
         if self.editor_proc:
             self.editor_proc.kill()
             self.editor_proc.waitForFinished(3000)
+        self.monitor.shutdown()
         event.accept()
 
 
@@ -426,15 +496,29 @@ def application():
     families = QFontDatabase.applicationFontFamilies(font)
     app.setFont(QFont(families[0] if families else "Microsoft YaHei UI", 10))
     app.setStyleSheet("""
-      QWidget {color:#19312e; background:#f4f7f5;}
-      QLabel#title {font-size:29px;font-weight:700;}
-      QPushButton,QComboBox,QLineEdit {border:1px solid #b8c8c0;border-radius:6px;padding:7px 12px;background:white;}
-      QPushButton:hover {background:#e5f2e9;border-color:#618975;}
-      QPushButton#drop {border:2px dashed #93b6a3;background:#eaf4ed;font-size:16px;}
-      QPushButton#primary {background:#165d49;color:white;border-color:#165d49;padding:10px 24px;}
-      QPushButton:disabled,QPushButton#primary:disabled {color:#718077;background:#e4e9e6;border-color:#d5ddd7;}
-      QProgressBar {height:15px;background:#e1e9e4;border:0;border-radius:4px;text-align:center;}
-      QProgressBar::chunk {background:#8bc6a9;border-radius:4px;}
+      QWidget {color:#e5e8e4;background:#263036;}
+      QLabel,QCheckBox {background:transparent;}
+      QLabel#brand {font-size:17px;font-weight:650;}
+      QLabel#title {font-size:23px;font-weight:650;padding-bottom:3px;}
+      QLabel#sub,QLabel#footer,QLabel#fileName {color:#bdc8c6;}
+      QLabel#footer {border-top:1px solid #505d62;padding:8px 22px;}
+      QFrame#monitor {border-top:1px solid #505d62;}
+      QScrollArea#inspector {border:0;border-left:1px solid #505d62;border-top:1px solid #505d62;}
+      QWidget#panel,QWidget#panel QWidget {background:#303b42;}
+      QPushButton,QComboBox,QLineEdit,QWidget#panel QPushButton,QWidget#panel QComboBox,QWidget#panel QLineEdit {
+        border:1px solid #58666b;border-radius:6px;padding:6px 10px;background:#363f46;}
+      QPushButton:hover,QWidget#panel QPushButton:hover {background:#444f54;border-color:#93a5a7;}
+      QPushButton:focus,QComboBox:focus,QLineEdit:focus,QWidget#panel QPushButton:focus,QWidget#panel QComboBox:focus {border:2px solid #c1cfc5;}
+      QPushButton#screen {background:#20292e;border:1px dashed #58666b;color:#c1cfc5;font-size:17px;}
+      QPushButton#screen:focus {border:2px solid #c1cfc5;}
+      QPushButton#play,QWidget#panel QPushButton#primary {background:#c6d3c9;color:#23342c;border:0;font-weight:650;}
+      QPushButton#play {border-radius:16px;padding:0;}
+      QWidget#panel QPushButton#link {background:transparent;border:0;color:#c6d3c9;padding:3px 0;}
+      QPushButton:disabled,QWidget#panel QPushButton:disabled,QWidget#panel QPushButton#primary:disabled {color:#99a4a4;background:#384348;}
+      QProgressBar {background:#273136;color:#e5e8e4;border:1px solid #505d62;text-align:center;border-radius:4px;min-height:17px;}
+      QProgressBar::chunk {background:#596f67;border-radius:3px;}
+      QComboBox QAbstractItemView {color:#e5e8e4;background:#303b42;selection-background-color:#495952;}
+      QCheckBox::indicator {width:16px;height:16px;}
     """)
     return app
 

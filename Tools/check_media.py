@@ -1,9 +1,12 @@
 """Regression check for delayed language tracks, VFR, burned frames and output collisions."""
+import base64
 import hashlib
+import io
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import wave
 
 import av
 import numpy as np
@@ -11,6 +14,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Engine"))
 from media import MediaError, ffmpeg, mux_subtitles, probe, publish, render, write_ass
+from preview import excerpt, poster
 from timing import Cue
 
 
@@ -41,6 +45,12 @@ def main():
         samples = np.fromfile(pcm, "<i2")
         first = np.flatnonzero(abs(samples) > 30)[0] / 16000
         assert abs(first - 1.2) < .002, first
+        preview = excerpt(source, info, binary)
+        with wave.open(io.BytesIO(base64.b64decode(preview["wav"]))) as snippet:
+            assert snippet.getframerate() == 16000
+            assert snippet.readframes(snippet.getnframes()) == pcm.read_bytes()
+        assert len(preview["peaks"]) == 96 and max(preview["peaks"]) > 0
+        assert max(excerpt(source, probe(source, "English"), binary)["peaks"]) == 0
         write_ass(work / "captions.ass", [Cue(1.2, 2.2, "test", "日语音轨")], info[2])
         stage = work / ".stage"
         stage.mkdir()
@@ -85,11 +95,17 @@ def main():
             raise AssertionError("missing file accepted")
         # Inspect timestamps read back from the exported track across two long silences.
         long_source = work / "two hours.mp4"
-        subprocess.run([str(binary), "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:r=1/60:d=7200",
+        subprocess.run([str(binary), "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:r=1/60:d=7200,drawbox=color=white:t=fill:enable=between(t\\,3540\\,3660)",
                         "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono:d=1",
                         "-c:v", "libx264", "-c:a", "aac", str(long_source)], check=True)
         long_info = probe(long_source, "Japanese")
         sparse = [Cue(t, t + 2.47, "日本語", "中文字幕") for t in (13.50, 3601.50, 7181.50)]
+        # Target the frame displayed during a minute-long hold, including near the end of the file.
+        for cue, bright in zip(sparse, [False, True, False]):
+            with av.open(io.BytesIO(poster(long_source, long_info, cue.start)), format="mjpeg") as jpeg:
+                frame = next(jpeg.decode(video=0))
+                assert frame.width <= 960 and frame.height <= 540
+                assert (frame.to_ndarray(format="gray").mean() > 128) == bright
         write_ass(work / "captions.ass", sparse, 1)
         for ext in (".mp4", ".mov"):
             target = work / ("long-result" + ext)

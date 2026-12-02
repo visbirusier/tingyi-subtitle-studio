@@ -1,5 +1,6 @@
 """Local review window. The desktop app owns the server and its export process."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import lru_cache, partial
 import io
 import json
 import os
@@ -7,14 +8,16 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 import wave
 
 from project import Busy, Project, exclusive
+from media import MediaError
+from preview import poster
 from timing import RATE
 
 
-def serve(folder, source):
+def serve(folder, source, info):
     if not (folder / "project.sqlite3").is_file():
         raise ValueError("这部影片还没有字幕工程。请先生成中文字幕。")
     with Project(folder) as project:
@@ -23,6 +26,8 @@ def serve(folder, source):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     server.folder, server.source = folder, source
+    server.poster = lru_cache(maxsize=8)(partial(poster, source, info))
+    server.frame_slots = BoundedSemaphore(2)
     server.show_sounds = "--no-sound-labels" not in sys.argv
     server.origin = f"http://127.0.0.1:{server.server_port}"
     server.prefix = "/" + secrets.token_urlsafe(32) + "/"
@@ -78,14 +83,20 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in (("Content-Type", mime), ("Content-Length", str(len(content))),
                            ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
                            ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
-                           ("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; "
-                            "style-src 'unsafe-inline'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'")):
+                           ("Content-Security-Policy", "default-src 'self'; script-src 'self'; "
+                            "style-src 'unsafe-inline'; img-src 'self'; media-src 'self' blob:; "
+                            "frame-ancestors 'none'; base-uri 'none'")):
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
 
     def request_route(self, mutate):
         server = self.server
+        if not mutate and self.path == "/favicon.ico" and self.headers.get("Host") == server.origin.removeprefix("http://"):
+            return self.respond(204, b"", "image/x-icon")
         if self.headers.get("Host") != server.origin.removeprefix("http://") or not self.path.startswith(server.prefix):
             return self.respond(404, {"error": "地址无效。"})
         route = self.path[len(server.prefix):]
@@ -102,6 +113,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.change(route, body)
             if route == "":
                 return self.respond(200, Path(__file__).with_name("review.html").read_bytes(), "text/html; charset=utf-8")
+            if route == "review.js":
+                return self.respond(200, Path(__file__).with_name("review.js").read_bytes(), "text/javascript; charset=utf-8")
             if route == "status":
                 with server.guard:
                     return self.respond(200, server.state)
@@ -111,9 +124,13 @@ class Handler(BaseHTTPRequestHandler):
                     hidden = set(cached[0]) if cached else set()
                     lines = [r for r in project.rows() if r["id"] not in hidden]
                     return self.respond(200, {"title": server.source.name, "lines": lines, "terms": project.glossary()})
-                if route.startswith("audio/") and route[6:].isdecimal():
+                if route.startswith(("audio/", "frame/")) and route[6:].isdecimal():
                     row = project.db.execute("SELECT start,end FROM lines WHERE id=?", (int(route[6:]),)).fetchone()
                     if row:
+                        if route.startswith("frame/"):
+                            with server.frame_slots:
+                                frame = server.poster((row[0] + row[1]) / 2)
+                            return self.respond(200, frame, "image/jpeg")
                         # Include a short lead-in and release, always from this project's original clock.
                         start = max(0, round((row[0] - .25) * RATE))
                         end = min(round((row[1] + .25) * RATE), start + 40 * RATE)
@@ -128,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(404, {"error": "没有这一项。"})
         except Busy as exc:
             self.respond(409, {"error": str(exc)})
-        except (KeyError, ValueError, OSError) as exc:
+        except (KeyError, ValueError, OSError, MediaError) as exc:
             self.respond(400, {"error": str(exc)})
 
     def change(self, route, body):
