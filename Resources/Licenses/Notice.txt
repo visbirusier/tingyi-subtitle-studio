@@ -16,6 +16,17 @@ https://huggingface.co/mlx-community
 Silero VAD v6.2.1 is used for speech activity detection.
 https://github.com/snakers4/silero-vad/tree/v6.2.1
 
+Sound event identification uses Google YAMNet v1 (Apache 2.0), converted to
+ONNX by myDubber. Chinese label groups are adapted from Google's AudioSet
+ontology (CC BY 4.0). The model and its license are in Models/sound/.
+https://github.com/tensorflow/models/tree/master/research/audioset/yamnet
+https://huggingface.co/mydubber-org/yamnet-onnx
+Independent sound identification uses k2-fsa's Zipformer-small AudioSet model
+(Apache 2.0) via sherpa-onnx.
+https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-small-audio-tagging-2024-04-15
+https://research.google.com/audioset/ontology/index.html
+https://creativecommons.org/licenses/by/4.0/
+
 The bundled FFmpeg 7.1 executable is from imageio-ffmpeg 0.6.0.
 https://github.com/imageio/imageio-ffmpeg
 https://github.com/FFmpeg/FFmpeg/tree/n7.1
