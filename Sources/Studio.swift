@@ -9,6 +9,7 @@ private struct VideoJob: Identifiable {
     let source: URL
     let language: String
     let selectable: Bool
+    let soundLabels: Bool
     var state = JobState.waiting
     var stage = "等待处理"
     var detail = ""
@@ -24,8 +25,11 @@ private final class Studio: ObservableObject {
     @Published var language = UserDefaults.standard.string(forKey: "sourceLanguage") ?? "Japanese" {
         didSet { UserDefaults.standard.set(language, forKey: "sourceLanguage") }
     }
-    @Published var selectable = UserDefaults.standard.bool(forKey: "selectableSubtitles") {
+    @Published var selectable = UserDefaults.standard.object(forKey: "selectableSubtitles") as? Bool ?? true {
         didSet { UserDefaults.standard.set(selectable, forKey: "selectableSubtitles") }
+    }
+    @Published var soundLabels = UserDefaults.standard.object(forKey: "soundLabels") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(soundLabels, forKey: "soundLabels") }
     }
     @Published var jobs = [VideoJob]()
     private var worker: Process?
@@ -46,7 +50,8 @@ private final class Studio: ObservableObject {
             let path = url.standardizedFileURL
             guard !jobs.contains(where: { $0.source == path && ($0.state == .waiting || $0.state == .running) }) else { continue }
             jobs.append(VideoJob(source: path, language: previous?.language ?? language,
-                                 selectable: previous?.selectable ?? selectable))
+                                 selectable: previous?.selectable ?? selectable,
+                                 soundLabels: previous?.soundLabels ?? soundLabels))
         }
         runNext()
     }
@@ -83,6 +88,7 @@ private final class Studio: ObservableObject {
         child.arguments = ["-B", resources.appendingPathComponent("Engine/worker.py").path,
                            job.source.path, "--language", job.language,
                            "--subtitle-mode", job.selectable ? "selectable" : "burned"]
+                           + (job.soundLabels ? [] : ["--no-sound-labels"])
         child.currentDirectoryURL = FileManager.default.temporaryDirectory
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONHOME"] = runtime.path
@@ -106,6 +112,7 @@ private final class Studio: ObservableObject {
             var errorMessage: String?
             var result: URL?
             var cueCount = 0
+            var soundCount = 0
             var reviews = 0
             do {
                 for try await line in pipe.fileHandleForReading.bytes.lines {
@@ -118,6 +125,7 @@ private final class Studio: ObservableObject {
                     if let output = event["output"] as? String {
                         result = URL(fileURLWithPath: output)
                         cueCount = event["count"] as? Int ?? 0
+                        soundCount = event["sounds"] as? Int ?? 0
                         reviews = event["reviews"] as? Int ?? 0
                     }
                     if let stage = event["stage"] as? String, jobs[index].stage != "正在取消" {
@@ -133,7 +141,9 @@ private final class Studio: ObservableObject {
             if let result, child.terminationStatus == 0 {
                 jobs[index].output = result
                 let note = reviews > 0 ? "，其中 \(reviews) 条金额待核对" : ""
-                finish(index, .done, "已生成 \(cueCount) 条中文字幕\(note)", result.lastPathComponent)
+                let summary = cueCount == 0 ? "未识别到对白或可确认的声音，可直接观看原片" :
+                    "已生成 \(cueCount - soundCount) 条对白字幕、\(soundCount) 条声音标注\(note)"
+                finish(index, .done, summary, result.lastPathComponent)
             } else if jobs[index].stage == "正在取消" || child.terminationStatus == 130 {
                 finish(index, .cancelled, "已取消", "")
             } else {
@@ -201,6 +211,7 @@ private struct StudioView: View {
                     }
                 }
             } else { Spacer(minLength: 0) }
+            Toggle("用括号标注无对白时的声音", isOn: $studio.soundLabels)
             Text(studio.selectable
                  ? "成片保存在原视频旁边。原画质模式保留原声和画面，可在播放器中开关中文字幕。"
                  : "成片默认保存在原视频旁边，打开 MP4 即可看到简体中文字幕。")
