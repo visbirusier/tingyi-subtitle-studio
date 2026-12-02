@@ -22,6 +22,7 @@ import numpy as np
 
 from currency import JAPANESE, REVIEW, amounts, replace_amounts, verify_yen
 from media import LANGUAGES, MediaError, ffmpeg, mux_subtitles, probe, publish, render, staging, write_ass
+from sounds import annotate_sounds
 from timing import RATE, aligned_cues, canonical, refine_outer_edges, set_display_bounds, speech_windows
 
 
@@ -244,15 +245,28 @@ def process(args, recognize_fn=recognize, translate_fn=translate):
         try:
             progress("定位对白", .07)
             windows = speech_windows(pcm, args.detector, lambda part: progress("定位对白", .07 + .02 * part))
-            if not windows:
+            with_sounds = getattr(args, "sound_labels", False)
+            if not windows and not with_sounds:
                 raise MediaError("所选音轨中没有检测到对白。请检查视频的声音和原声语言。")
-            cues = recognize_fn(pcm, windows, args.models, args.language)
-            if not cues:
+            cues = recognize_fn(pcm, windows, args.models, args.language) if windows else []
+            if not cues and not with_sounds:
                 raise MediaError("没有识别出可翻译的对白。请检查视频的声音和原声语言。")
+            sounds = []
+            if with_sounds:
+                progress("辨认无对白处的声音", .53)
+                cues, sounds = annotate_sounds(pcm, cues, args.models,
+                                               lambda part: progress("辨认无对白处的声音", .53 + .01 * part))
         finally:
             pcm._mmap.close()
-        translation_model = args.models / "translate-hymt3-7b"
-        translate_fn(cues, translation_model if translation_model.is_dir() else args.models / "translate", args.language)
+        if cues:
+            translation_model = args.models / "translate-hymt3-7b"
+            translate_fn(cues, translation_model if translation_model.is_dir() else args.models / "translate", args.language)
+        cues = sorted(cues + sounds, key=lambda cue: cue.start)
+        if args.audit:
+            args.audit.write_text(json.dumps([asdict(c) for c in cues], ensure_ascii=False, indent=2), encoding="utf-8")
+        if not cues:
+            emit(output=str(source), count=0, sounds=0, reviews=0, fraction=1)
+            return
         font = getattr(args, "font", None)
         if font:
             import shutil
@@ -263,8 +277,6 @@ def process(args, recognize_fn=recognize, translate_fn=translate):
             except OSError:
                 shutil.copyfile(font, font_dir / "subtitle.otf")
         write_ass(work / "captions.ass", cues, ratio, "Noto Sans CJK SC" if font else "PingFang SC")
-        if args.audit:
-            args.audit.write_text(json.dumps([asdict(c) for c in cues], ensure_ascii=False, indent=2), encoding="utf-8")
         with staging(source, args.output_dir) as output_stage:
             if getattr(args, "report_staging", False):
                 emit(staging_dir=output_stage)
@@ -278,7 +290,8 @@ def process(args, recognize_fn=recognize, translate_fn=translate):
             if intermediate.stat().st_size == 0:
                 raise MediaError("导出文件为空，请检查磁盘空间后重试。")
             output = publish(intermediate, source.stem)
-    emit(output=str(output), count=len(cues), reviews=sum(c.chinese.startswith(REVIEW) for c in cues), fraction=1)
+    emit(output=str(output), count=len(cues), sounds=len(sounds),
+         reviews=sum(c.chinese.startswith(REVIEW) for c in cues), fraction=1)
 
 
 if __name__ == "__main__":
@@ -286,7 +299,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("video", type=Path)
     parser.add_argument("--language", choices=LANGUAGES, default="Japanese")
-    parser.add_argument("--subtitle-mode", choices=("burned", "selectable"), default="burned")
+    parser.add_argument("--subtitle-mode", choices=("burned", "selectable"), default="selectable")
+    parser.add_argument("--no-sound-labels", dest="sound_labels", action="store_false")
     parser.add_argument("--models", type=Path, default=resources / "Models")
     parser.add_argument("--ffmpeg", type=Path, default=resources / "Media" / "ffmpeg")
     parser.add_argument("--detector", type=Path, default=resources / "VoiceDetector.onnx")
