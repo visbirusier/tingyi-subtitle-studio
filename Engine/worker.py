@@ -379,7 +379,7 @@ def process(args, recognize_fn=recognize, translate_fn=translate, aligner=mac_al
         raise MediaError("原片或音轨已经变更。请在主窗口重新添加该文件。")
     if getattr(args, "editor", False):
         from review import serve
-        return serve(folder, source)
+        return serve(folder, source, info)
     duration = max(1., info.duration)
     with exclusive(folder), Project(folder) as project, tempfile.TemporaryDirectory(prefix="tingyi-") as name:
         work = Path(name)
