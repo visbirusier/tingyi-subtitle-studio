@@ -189,7 +189,8 @@ if __name__ == "__main__":
     parser.add_argument("video", type=Path)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--language", choices=LANGUAGES, default="Japanese")
-    parser.add_argument("--subtitle-mode", choices=("burned", "selectable"), default="burned")
+    parser.add_argument("--subtitle-mode", choices=("burned", "selectable"), default="selectable")
+    parser.add_argument("--no-sound-labels", dest="sound_labels", action="store_false")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--audit", type=Path)
     args = parser.parse_args()
@@ -200,7 +201,7 @@ if __name__ == "__main__":
     args.font = ROOT / "fonts" / "subtitle.otf"
     try:
         contain_children()
-        if not ready(args.models):
+        if not ready(args.models, args.sound_labels):
             raise MediaError("模型尚未就绪，请先点击「下载模型」。")
         worker.process(args, recognize, translate)
     except Exception as exc:

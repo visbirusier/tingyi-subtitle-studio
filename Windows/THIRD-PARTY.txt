@@ -2,3 +2,9 @@ TingyiStudio for Windows uses CPython, Qt for Python (PySide6 Essentials / Shibo
 FFmpeg 7.1 is a separate GPL executable provided by imageio-ffmpeg 0.6.0. The wheel is built using the Gyan Windows build. Sources: https://github.com/FFmpeg/FFmpeg/tree/n7.1 and https://www.gyan.dev/ffmpeg/builds/ . PyAV separately bundles FFmpeg libraries.
 Native inference engines: audio.cpp v0.9.6 https://github.com/0xShug0/audio.cpp/tree/v0.9.6 ; llama.cpp b12760 https://github.com/ggml-org/llama.cpp/tree/b12760 . Their licenses and the LLVM OpenMP notice are included. Noto Sans CJK SC is distributed under the SIL Open Font License.
 The user downloads Silero VAD v6.2.1, Qwen3-ASR-1.7B, Qwen3-ForcedAligner-0.6B, ReazonSpeech k2 v2 and Tencent Hy-MT3-7B. Pinned URLs and SHA-256 hashes are listed in app/models.json. Model weights are downloaded separately.
+Sound annotations use Google YAMNet v1 (Apache 2.0), converted to ONNX by myDubber. The separately downloaded model is pinned in app/models.json. Chinese label groups are adapted from the Google AudioSet ontology (CC BY 4.0).
+https://huggingface.co/mydubber-org/yamnet-onnx
+Independent sound identification uses k2-fsa's Zipformer-small AudioSet model (Apache 2.0) via sherpa-onnx. The model and label file are downloaded separately.
+https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-small-audio-tagging-2024-04-15
+https://research.google.com/audioset/ontology/index.html
+https://creativecommons.org/licenses/by/4.0/

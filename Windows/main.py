@@ -8,7 +8,7 @@ import threading
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QProgressBar, QPushButton, QVBoxLayout, QWidget)
 import model_store
@@ -22,9 +22,10 @@ FILTER = "视频文件 (*.mp4 *.mkv *.mov *.m4v *.avi *.webm *.ts *.mts *.m2ts *
 class ModelDownload(QThread):
     changed = Signal(float, str)
 
-    def __init__(self, directory, parent):
+    def __init__(self, directory, parent, sound_labels=True):
         super().__init__(parent)
         self.directory = directory
+        self.files = model_store.required_files(sound_labels)
         self.stop = threading.Event()
         self.outcome = ("error", "下载未完成。")
 
@@ -32,7 +33,7 @@ class ModelDownload(QThread):
         def update(n, total, name):
             self.changed.emit(n / total, f"{name}    {n / 1e9:.2f} / {total / 1e9:.2f} GB")
         try:
-            model_store.download(self.directory, self.stop, update)
+            model_store.download(self.directory, self.stop, update, self.files)
             self.outcome = ("ready", "模型已就绪，可离线处理视频。")
         except model_store.Paused:
             self.outcome = ("paused", "下载已暂停。再次点击可续传。")
@@ -84,8 +85,8 @@ class Studio(QMainWindow):
         self.language, self.mode = QComboBox(), QComboBox()
         for label, value in LANGUAGES.items():
             self.language.addItem(label, value)
-        self.mode.addItem("将字幕写入画面（MP4）", "burned")
         self.mode.addItem("保留原画质，可开关字幕", "selectable")
+        self.mode.addItem("将字幕写入画面（MP4）", "burned")
         for combo, key in ((self.language, "language"), (self.mode, "mode")):
             ix = combo.findData(self.prefs.value(key))
             if ix >= 0:
@@ -98,6 +99,10 @@ class Studio(QMainWindow):
         form.setColumnStretch(0, 1)
         form.setColumnStretch(1, 2)
         layout.addLayout(form)
+        self.sound_labels = QCheckBox("用括号标注无对白时的声音")
+        self.sound_labels.setChecked(self.prefs.value("soundLabels", True, type=bool))
+        self.sound_labels.toggled.connect(self.sound_setting_changed)
+        layout.addWidget(self.sound_labels)
         def folder_row(label, initial, callback):
             row = QHBoxLayout()
             row.addWidget(QLabel(label))
@@ -145,16 +150,23 @@ class Studio(QMainWindow):
         layout.addLayout(actions)
         self.refresh()
 
+    def sound_setting_changed(self, enabled):
+        self.prefs.setValue("soundLabels", enabled)
+        self.refresh()
+
     def refresh(self):
         busy = bool(self.proc or self.down)
-        ready = model_store.ready(self.models)
+        files = model_store.required_files(self.sound_labels.isChecked())
+        missing = sum(item["size"] for item in files if not model_store.verified(self.models / item["file"], item))
+        ready = not missing
         if not self.down:
+            amount = f"{missing / 1e6:.1f} MB" if missing < 1e9 else f"{missing / 1e9:.2f} GB"
             self.model_status.setText("模型已就绪，可以离线使用。" if ready else
-                                      f"首次使用需下载 {model_store.TOTAL / 1e9:.2f} GB，可暂停续传。")
+                                      f"待准备的模型约 {amount}，可暂停续传。")
             self.model_button.setText("模型已就绪" if ready else "下载模型")
         self.model_button.setEnabled(bool(self.down) or (not self.proc and not ready))
         self.start.setEnabled(bool(self.selected and ready and not busy))
-        for widget in (self.change_models, self.change_output, self.drop, self.mode, self.language):
+        for widget in (self.change_models, self.change_output, self.drop, self.mode, self.language, self.sound_labels):
             widget.setEnabled(not busy)
         self.cancel.setVisible(bool(self.proc))
 
@@ -172,7 +184,8 @@ class Studio(QMainWindow):
         self.last_output = None
         self.open_output.hide()
         self.bar.setValue(0)
-        self.status.setText("已选择原视频。" if model_store.ready(self.models) else "下载模型后即可生成中文字幕。")
+        self.status.setText("已选择原视频。" if model_store.ready(self.models, self.sound_labels.isChecked())
+                            else "下载模型后即可生成中文字幕。")
         self.refresh()
 
     def dragEnterEvent(self, event):
@@ -211,7 +224,7 @@ class Studio(QMainWindow):
             self.model_button.setEnabled(False)
             self.status.setText("正在安全暂停，已写入的分块会保留。")
             return
-        self.down = ModelDownload(self.models, self)
+        self.down = ModelDownload(self.models, self, self.sound_labels.isChecked())
         self.down.changed.connect(self.download_progress)
         self.down.finished.connect(self.download_finished)
         self.bar.setValue(0)
@@ -234,7 +247,7 @@ class Studio(QMainWindow):
             self.close()
 
     def process(self):
-        if self.proc or self.down or not self.selected or not model_store.ready(self.models):
+        if self.proc or self.down or not self.selected or not model_store.ready(self.models, self.sound_labels.isChecked()):
             return
         self.last_output = self.completion = self.staged = None
         self.cancelling = False
@@ -251,6 +264,8 @@ class Studio(QMainWindow):
         self.proc.setProgram(str(ROOT / "runtime" / "python.exe"))
         args = ["-B", str(ROOT / "app" / "win_worker.py"), str(self.selected), "--models", str(self.models),
                 "--language", self.language.currentData(), "--subtitle-mode", self.mode.currentData()]
+        if not self.sound_labels.isChecked():
+            args.append("--no-sound-labels")
         if self.output_dir:
             args.extend(["--output-dir", self.output_dir])
         self.proc.setArguments(args)
@@ -303,7 +318,11 @@ class Studio(QMainWindow):
             self.bar.setValue(1000)
             reviews = self.completion.get("reviews", 0)
             note = f"  其中 {reviews} 条金额需复核。" if reviews else ""
-            self.status.setText(f'已生成 {self.completion["count"]} 条中文字幕。{note}\n{self.last_output.name}')
+            sounds = self.completion.get("sounds", 0)
+            summary = f'已生成 {self.completion["count"] - sounds} 条对白字幕、{sounds} 条声音标注。{note}'
+            if not self.completion["count"]:
+                summary = "未识别到对白或可确认的声音，可直接观看原片。"
+            self.status.setText(summary + "\n" + self.last_output.name)
             self.open_output.show()
         else:
             self.status.setText(self.failure or self.stderr.decode("utf-8", "replace")[-500:] or f"处理失败（{code}）。")

@@ -34,8 +34,12 @@ def verified(path, item):
         return False
 
 
-def ready(root):
-    return all(verified(root / item["file"], item) for item in FILES)
+def required_files(sound_labels=True):
+    return [item for item in FILES if sound_labels or item.get("group") != "sounds"]
+
+
+def ready(root, sound_labels=True):
+    return all(verified(root / item["file"], item) for item in required_files(sound_labels))
 
 
 @contextmanager

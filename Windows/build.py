@@ -131,7 +131,7 @@ def prepare():
             shutil.copy2(dll, native / "translation")
     for name in ("main.py", "model_store.py", "models.json", "win_worker.py"):
         shutil.copy2(WIN / name, app)
-    for name in ("worker.py", "media.py", "timing.py", "currency.py"):
+    for name in ("worker.py", "media.py", "timing.py", "currency.py", "sounds.py"):
         shutil.copy2(ROOT / "Engine" / name, app)
     shutil.copy2(BUILD / "tingyi.ico", app)
     shutil.copy2(BUILD / "TingyiStudio.exe", PAYLOAD)
@@ -156,7 +156,7 @@ def release(compiler):
     (BUILD / "remove-files.nsh").write_text("\n".join(commands) + "\n", encoding="utf-8-sig")
     subprocess.run([compiler, "-V2", "-INPUTCHARSET", "UTF8", "-DBUILD=" + str(BUILD), str(WIN/"installer.nsi")],
                    check=True)
-    output = ROOT / "dist" / "听译字幕-1.1.0-Windows-x64-安装包.zip"
+    output = ROOT / "dist" / "听译字幕-1.2.0-Windows-x64-安装包.zip"
     output.parent.mkdir(exist_ok=True)
     temp = output.with_suffix(".tmp")
     with ZipFile(temp, "w", ZIP_STORED) as archive:

@@ -1,5 +1,37 @@
 [
   {
+    "file": "sound/yamnet.onnx",
+    "label": "无对白声音识别",
+    "group": "sounds",
+    "size": 16093406,
+    "sha256": "844ee869ca5426d12c6aa1876280c40099487bda74827da1ccbeeaffbe7143dd",
+    "url": "https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c7001385c7aead5a7411cf0474a4812a5d/yamnet.onnx"
+  },
+  {
+    "file": "sound/yamnet_class_map.csv",
+    "label": "声音类别表",
+    "group": "sounds",
+    "size": 14096,
+    "sha256": "cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2",
+    "url": "https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c7001385c7aead5a7411cf0474a4812a5d/yamnet_class_map.csv"
+  },
+  {
+    "file": "sound-check/model.int8.onnx",
+    "label": "声音类别独立复核",
+    "group": "sounds",
+    "size": 27038066,
+    "sha256": "69304b8a1b96bbe6b7d16c24079f0732c65faf3568a14cb82a8238c709afe76c",
+    "url": "https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-small-audio-tagging-2024-04-15/resolve/c24f9d0fdf7d0b8c0c4f9733aa0cac51fda10c95/model.int8.onnx"
+  },
+  {
+    "file": "sound-check/class_labels_indices.csv",
+    "label": "复核声音类别表",
+    "group": "sounds",
+    "size": 14675,
+    "sha256": "cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429",
+    "url": "https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-small-audio-tagging-2024-04-15/resolve/c24f9d0fdf7d0b8c0c4f9733aa0cac51fda10c95/class_labels_indices.csv"
+  },
+  {
     "file": "voice.onnx",
     "label": "对白检测",
     "size": 1289603,
