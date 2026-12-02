@@ -33,7 +33,7 @@ resources="$app/Contents/Resources"
 mkdir -p "$resources/Engine" "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
 cp "$build/SubtitleStudio" "$app/Contents/MacOS/"
-cp Engine/*.py "$resources/Engine/"
+cp Engine/*.py Engine/review.html "$resources/Engine/"
 cp -R Resources/Icon.icns Resources/Licenses "$resources/"
 detector="$resources/VoiceDetector.onnx"
 if [[ -f Resources/VoiceDetector.onnx ]]; then
