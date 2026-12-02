@@ -86,20 +86,6 @@ private final class Studio: ObservableObject {
                            + (job.soundLabels ? [] : ["--no-sound-labels"])
     }
 
-    private func configure(_ child: Process, _ resources: URL, _ args: [String]) {
-        let runtime = resources.appendingPathComponent("Runtime")
-        child.executableURL = runtime.appendingPathComponent("bin/python3.12")
-        child.arguments = args
-        child.currentDirectoryURL = FileManager.default.temporaryDirectory
-        var environment = ProcessInfo.processInfo.environment
-        environment["PYTHONHOME"] = runtime.path
-        environment.removeValue(forKey: "PYTHONPATH")
-        environment["PYTHONNOUSERSITE"] = "1"
-        environment["PYTHONUTF8"] = "1"
-        environment["PYTHONUNBUFFERED"] = "1"
-        child.environment = environment
-    }
-
     func closeEditor() {
         if let child = reviewChild, child.isRunning { child.terminate() }
         reviewChild = nil
@@ -124,7 +110,7 @@ private final class Studio: ObservableObject {
         if reviewBusy { reviewError = "上一部影片正在校对页导出，完成后可以切换。"; return }
         closeEditor()
         let child = Process(), pipe = Pipe()
-        configure(child, resources, args)
+        configureEngine(child, resources, args)
         child.standardOutput = pipe
         child.standardError = FileHandle.nullDevice
         reviewChild = child
@@ -161,7 +147,7 @@ private final class Studio: ObservableObject {
         let child = Process()
         let pipe = Pipe()
         let args = arguments(job, resources)
-        configure(child, resources, args)
+        configureEngine(child, resources, args)
         child.standardOutput = pipe
         child.standardError = pipe
         worker = child
@@ -232,92 +218,118 @@ private final class Studio: ObservableObject {
     }
 }
 
-private let accent = Color(red: 0.10, green: 0.43, blue: 0.39)
-
 private struct StudioView: View {
     @ObservedObject var studio: Studio
-    @State private var highlighted = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .center) {
-                Label("听译字幕", systemImage: "captions.bubble.fill")
-                    .font(.system(size: 25, weight: .semibold)).foregroundStyle(.primary)
-                Spacer()
-                Picker("原声语言", selection: $studio.language) {
-                    ForEach(Studio.languages, id: \.0) { lang in Text(lang.1).tag(lang.0) }
-                }.fixedSize()
-                Picker("输出", selection: $studio.selectable) {
-                    Text("字幕写入画面").tag(false)
-                    Text("保留原画质").tag(true)
-                }.fixedSize()
-            }
-            VStack(spacing: 11) {
-                Image(systemName: "film.stack").font(.system(size: 32, weight: .regular)).foregroundStyle(accent)
-                Text("将视频拖到这里").font(.system(size: 20, weight: .medium))
-                Button("选择视频…") { studio.pick() }
-                    .buttonStyle(.borderedProminent).tint(accent).controlSize(.large)
-                    .keyboardShortcut("o", modifiers: .command)
-            }
-            .frame(maxWidth: .infinity).frame(height: studio.jobs.isEmpty ? 218 : 154)
-            .background(RoundedRectangle(cornerRadius: 14).fill(accent.opacity(highlighted ? 0.15 : 0.055)))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(accent.opacity(highlighted ? 1 : 0.45),
-                                                                      style: StrokeStyle(lineWidth: 1.4, dash: [5, 5])))
-            .dropDestination(for: URL.self) { urls, _ in
-                studio.add(urls)
-                return !urls.isEmpty
-            } isTargeted: { highlighted = $0 }
-            if !studio.jobs.isEmpty {
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(studio.jobs) { job in
-                                row(job).id(job.id)
-                                Divider()
-                            }
-                        }
-                    }.onChange(of: studio.jobs.count) { _, _ in
-                        if let last = studio.jobs.last { scroll.scrollTo(last.id, anchor: .bottom) }
-                    }
-                }
-            } else { Spacer(minLength: 0) }
-            if !studio.reviewError.isEmpty { Text(studio.reviewError).foregroundStyle(.red).font(.callout) }
-            if studio.jobs.isEmpty && UserDefaults.standard.url(forKey: "reviewSource") != nil {
-                Button("校对上次字幕…") { studio.edit() }
-            }
-            Toggle("用括号标注无对白时的声音", isOn: $studio.soundLabels)
-            Text(studio.selectable
-                 ? "成片保存在原视频旁边。原画质模式保留原声和画面，可在播放器中开关中文字幕。"
-                 : "成片默认保存在原视频旁边，打开 MP4 即可看到简体中文字幕。")
-                .font(.callout).foregroundStyle(.secondary)
-        }
-        .padding(26).frame(minWidth: 570, minHeight: 385)
+    @State private var selected: UUID?
+    private var film: VideoJob? {
+        studio.jobs.first(where: { $0.id == selected }) ?? studio.jobs.first(where: { $0.state == .running }) ?? studio.jobs.last
     }
 
-    @ViewBuilder private func row(_ job: VideoJob) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text(job.source.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Image(systemName: "waveform").font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Night.onButton).frame(width: 27, height: 27).background(Night.button, in: RoundedRectangle(cornerRadius: 7))
+                Text("听译字幕").font(.system(size: 17, weight: .semibold))
                 Spacer()
-                if let output = job.output {
-                    Button("校对字幕…") { studio.edit(job) }
-                    Button("播放成片") { NSWorkspace.shared.open(output) }
-                    Button { NSWorkspace.shared.activateFileViewerSelecting([output]) } label: {
-                        Image(systemName: "folder")
-                    }.help("在访达中显示")
-                } else if job.state == .failed || job.state == .cancelled {
-                    Button("重试") { studio.add([job.source], retrying: job) }
-                } else {
-                    Button("取消") { studio.cancel(job.id) }.buttonStyle(.link)
+                Text("●  模型就绪").font(.callout).foregroundStyle(Night.sub)
+            }.padding(.horizontal, 22).padding(.vertical, 12)
+            Rectangle().fill(Night.border).frame(height: 1)
+            GeometryReader { proxy in
+                let narrow = proxy.size.width < 730
+                let panes = narrow ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                panes {
+                    NightMonitor(source: film?.source, language: film?.language ?? studio.language,
+                                 pick: studio.pick, add: { studio.add($0) })
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Rectangle().fill(Night.border).frame(width: narrow ? nil : 1, height: narrow ? 1 : nil)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let job = film {
+                                Text(job.state == .done ? "字幕已生成" : "任务进度").font(.title2.weight(.semibold))
+                                Text(job.stage).font(.headline)
+                                if job.state == .running { ProgressView(value: job.fraction).tint(Night.button) }
+                                if !job.detail.isEmpty {
+                                    Text(job.detail).foregroundStyle(job.state == .failed ? Night.warning : Night.sub)
+                                        .font(.callout).textSelection(.enabled)
+                                }
+                                jobActions(job)
+                                if studio.jobs.count > 1 {
+                                    DisclosureGroup("影片队列（\(studio.jobs.count)）") {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            ForEach(studio.jobs) { item in
+                                                Button { selected = item.id } label: {
+                                                    HStack {
+                                                        Text(item.source.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                                                        Spacer(); Text(stateLabel(item)).font(.caption).foregroundStyle(Night.sub)
+                                                    }.contentShape(Rectangle())
+                                                }.buttonStyle(.plain)
+                                            }
+                                        }.padding(.top, 6)
+                                    }
+                                }
+                                Divider()
+                                DisclosureGroup("下一部影片的设置") { settings.padding(.top, 8) }
+                            } else {
+                                Text("影片设置").font(.title2.weight(.semibold))
+                                settings
+                                if UserDefaults.standard.url(forKey: "reviewSource") != nil {
+                                    Button("校对上次字幕…") { studio.edit() }
+                                }
+                            }
+                            Button(film == nil ? "选择视频…" : "添加视频…") { studio.pick() }
+                                .keyboardShortcut("o", modifiers: .command)
+                                .buttonStyle(.borderedProminent).tint(Night.button).foregroundStyle(Night.onButton)
+                            if !studio.reviewError.isEmpty { Text(studio.reviewError).font(.callout).foregroundStyle(Night.warning) }
+                        }.padding(22).frame(maxWidth: .infinity, minHeight: narrow ? 0 : proxy.size.height, alignment: .leading)
+                    }.background(Night.panel).frame(width: narrow ? nil : max(315, proxy.size.width * 0.37),
+                                                    height: narrow ? proxy.size.height * 0.49 : nil)
                 }
             }
-            if job.state == .running {
-                ProgressView(value: job.fraction).tint(accent)
+            Rectangle().fill(Night.border).frame(height: 1)
+            HStack {
+                Text((Studio.languages.first { $0.0 == (film?.language ?? studio.language) }?.1 ?? "原声") + "  →  简体中文")
+                Spacer()
+                Text(((film?.selectable ?? studio.selectable) ? "保留原画质" : "字幕写入画面") +
+                     ((film?.soundLabels ?? studio.soundLabels) ? "  ·  声音用括号标注" : ""))
+            }.padding(.horizontal, 22).padding(.vertical, 9).font(.caption).foregroundStyle(Night.sub)
+        }.foregroundStyle(Night.ink).background(Night.base).tint(Night.button).preferredColorScheme(.dark)
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker("原声语言", selection: $studio.language) {
+                ForEach(Studio.languages, id: \.0) { lang in Text(lang.1).tag(lang.0) }
             }
-            Text(job.detail.isEmpty ? job.stage : "\(job.stage)　\(job.detail)")
-                .font(.callout).foregroundStyle(job.state == .failed ? Color.red : Color.secondary)
-                .lineLimit(job.state == .failed ? 5 : 2).textSelection(.enabled)
-        }.padding(.vertical, 9)
+            Picker("字幕输出", selection: $studio.selectable) {
+                Text("保留原画质，可开关字幕").tag(true)
+                Text("将字幕写入画面（MP4）").tag(false)
+            }
+            Toggle("用括号标注无对白时的声音", isOn: $studio.soundLabels)
+        }
+    }
+
+    private func stateLabel(_ job: VideoJob) -> String {
+        switch job.state {
+        case .waiting: return "等待"
+        case .running: return "处理中"
+        case .done: return "已完成"
+        case .failed: return "失败"
+        case .cancelled: return "已取消"
+        }
+    }
+
+    @ViewBuilder private func jobActions(_ job: VideoJob) -> some View {
+        if let output = job.output {
+            HStack {
+                Button("校对字幕…") { studio.edit(job) }
+                Button("播放成片") { NSWorkspace.shared.open(output) }
+                Button { NSWorkspace.shared.activateFileViewerSelecting([output]) } label: { Image(systemName: "folder") }
+                    .accessibilityLabel("在访达中显示").help("在访达中显示")
+            }
+        } else if job.state == .failed || job.state == .cancelled {
+            Button("重试") { selected = nil; studio.add([job.source], retrying: job) }
+        } else { Button("取消处理") { studio.cancel(job.id) } }
     }
 }
 
@@ -350,12 +362,13 @@ final class SubtitleApp: NSObject, NSApplicationDelegate {
         open.target = self
         fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.mainMenu = mainMenu
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 670, height: 465),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 575),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "听译字幕"
+        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = NSHostingView(rootView: StudioView(studio: studio))
-        window.minSize = NSSize(width: 580, height: 425)
+        window.minSize = NSSize(width: 560, height: 465)
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
