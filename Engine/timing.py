@@ -15,6 +15,10 @@ class Cue:
     end: float
     source: str
     chinese: str = ""
+    id: int = 0
+    acoustic: str = ""
+    alternative: str = ""
+    risk: str = ""
 
 
 def speech_windows(pcm, detector_path, on_progress=None):

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>听译字幕 · 对白校对</title>
+<style>
+:root{color-scheme:light;--ink:#363c39;--muted:#656d67;--line:#cbc9bf;--paper:#faf9f5;--sage:#576e62;--warm:#805e4c}
+*{box-sizing:border-box}body{margin:0;background:#f0eee8;color:var(--ink);font:15px/1.55 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}main{max-width:1180px;margin:auto;padding:32px 28px}header,.controls,.pages,.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:22px}h1{font-size:26px;margin:0;letter-spacing:.05em}h2{font-size:17px;margin:0}p{margin:5px 0;color:var(--muted)}#title{overflow-wrap:anywhere}button,select,input,textarea{font:inherit;color:inherit}button,select{background:var(--paper);border:1px solid var(--line);border-radius:7px;padding:7px 12px;cursor:pointer}button:hover{background:#e8e8de}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #82978b;outline-offset:2px}button:disabled{opacity:.45;cursor:default}.primary{background:var(--sage);border-color:var(--sage);color:white}.primary:hover{background:#495e54}.grid{display:grid;grid-template-columns:minmax(235px,34%) 1fr;gap:18px;align-items:start}.panel{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:18px}.controls,.pages{justify-content:space-between}.list{list-style:none;margin:15px -8px;padding:0;max-height:58vh;overflow:auto}.list button{display:block;text-align:left;width:100%;background:transparent;border:0;padding:10px;margin-bottom:2px;border-radius:6px}.list button[aria-current=true]{background:#dfe5dc}.list strong,.list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.list small,time{font-variant-numeric:tabular-nums;color:var(--muted)}.list small{font-size:12px}.status{color:var(--warm);min-height:20px;margin:12px 0;overflow-wrap:anywhere}label.field{display:block;font-weight:600;margin:14px 0 4px}textarea,input[type=text]{background:#fffefb;border:1px solid var(--line);border-radius:6px;padding:9px;width:100%}textarea{min-height:76px;resize:vertical}audio{width:100%;height:38px;margin-top:10px}.note{color:var(--warm);white-space:pre-wrap}.actions{margin-top:15px}.actions label{flex:1;min-width:130px}details{margin-top:15px}summary{cursor:pointer;font-weight:600}.termform{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end}.termform label{font-size:13px}#terms{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}#terms button{font-size:13px}#empty{margin:20px 0}[hidden]{display:none!important}@media(max-width:700px){main{padding:16px}.grid{grid-template-columns:1fr}.list{max-height:24vh}.termform{grid-template-columns:1fr 1fr}.termform button{grid-column:1/-1}}
+</style>
+<main><header><div><h1>对白校对</h1><p id="title"></p></div><div class="actions"><button id="folder">打开成片目录</button><button class="primary" id="export">重新导出成片</button></div></header>
+<div id="status" class="status" role="status" aria-live="polite"></div>
+<div class="grid"><section class="panel" aria-label="对白列表"><div class="controls"><h2>对白</h2><select id="filter" aria-label="筛选对白"><option value="pending">待核对</option><option value="all">全部对白</option></select></div><ul class="list" id="list"></ul><div class="pages"><button id="prev">上一页</button><small id="count"></small><button id="next">下一页</button></div></section>
+<div><section class="panel" aria-label="编辑对白"><p id="empty"></p><div id="editor" hidden><h2 id="stamp"></h2><audio id="audio" controls preload="none"></audio><p class="note" id="note"></p><p id="alt"></p>
+<label class="field" for="source">对白原文</label><textarea id="source" maxlength="2000"></textarea><label class="field" for="chinese">简体中文字幕</label><textarea id="chinese" maxlength="2000"></textarea>
+<p>只改中文会保留原时间。修改原文后会在导出时校准这句。若保留原译文框的内容，软件会重新翻译这句。</p>
+<div class="actions"><label><input id="confirmed" type="checkbox"> 我已核对这句</label><button id="silent">标为无对白</button><button class="primary" id="save">保存这句</button></div></div></section>
+<details class="panel"><summary>本片统一译名</summary><p>添加原文及中文译名。重新导出时，涉及该词的机器译文会重新翻译，人工改过或确认过的译文会保留。点击已有译名可修改或移除。</p>
+<div class="termform"><label>原文<input id="term" type="text" maxlength="60"></label><label>中文译名<input id="target" type="text" maxlength="60"></label><button id="add">保存译名</button></div><div id="terms"></div></details></div></div></main>
+<script>
+"use strict";
+const el=id=>document.getElementById(id), pageSize=40;
+let data={lines:[],terms:{}}, current=null, page=0, dirty=false, running=false, previousFilter="pending";
+const pending=r=>!r.confirmed && (r.acoustic || r.risk);
+const clock=t=>{let ms=Math.round(t*1000);return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(x=>String(x).padStart(2,"0")).join(":")+"."+String(ms%1000).padStart(3,"0")};
+const message=text=>{el("status").textContent=text};
+async function api(route,body){const r=await fetch(route,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const reply=await r.json();if(!r.ok)throw Error(reply.error||"操作失败");return reply}
+function action(fn){return async()=>{try{await fn()}catch(e){message(e.message)}}}
+function allowLeave(){return !dirty||window.confirm("这句有尚未保存的修改。要放弃修改吗？")}
+function select(row){
+  current=row;dirty=false;el("editor").hidden=!row;el("empty").hidden=!!row;const audio=el("audio");audio.pause();audio.removeAttribute("src");
+  if(!row){audio.load();el("empty").textContent=el("filter").value==="pending"?"没有待核对的对白。可切换到「全部对白」逐句试听。":"这部影片没有可编辑的对白。";return}
+  audio.src="audio/"+row.id;el("stamp").textContent=clock(row.start)+" – "+clock(row.end);
+  el("source").value=row.source;el("chinese").value=row.chinese;el("confirmed").checked=!!row.confirmed;
+  el("note").textContent=[row.acoustic,row.risk,row.align_pending?"已保存，导出时将重新校准这句":"",row.source&&!row.chinese?"等待翻译":""].filter(Boolean).join(" · ");
+  el("alt").textContent=row.alternative?"整段参考听写："+row.alternative:"";
+}
+function show(pageIndex,wanted){
+  const rows=el("filter").value==="pending"?data.lines.filter(pending):data.lines;
+  if(wanted!=null){const i=rows.findIndex(r=>r.id===wanted);if(i>=0)pageIndex=Math.floor(i/pageSize)}
+  page=Math.max(0,Math.min(pageIndex,Math.ceil(rows.length/pageSize)-1));const group=rows.slice(page*pageSize,(page+1)*pageSize);
+  const chosen=group.find(r=>r.id===wanted)||group[0];select(chosen);el("list").replaceChildren();
+  for(const row of group){const li=document.createElement("li"),b=document.createElement("button"),small=document.createElement("small"),s=document.createElement("strong");
+    b.setAttribute("aria-current",String(row===chosen));small.textContent=clock(row.start)+(pending(row)?"  ·  待核对":"");s.textContent=row.chinese||row.source||"疑似人声";b.append(small,s);
+    b.onclick=()=>{if(row===current||!allowLeave())return;for(const other of el("list").querySelectorAll("button"))other.setAttribute("aria-current","false");b.setAttribute("aria-current","true");select(row)};
+    li.append(b);el("list").append(li)}
+  el("count").textContent=rows.length+" 条 · "+(rows.length?page+1:0)+"/"+Math.ceil(rows.length/pageSize)+" 页";
+  el("prev").disabled=page===0;el("next").disabled=(page+1)*pageSize>=rows.length;
+}
+async function refresh(first=false){const id=current?.id;data=await api("lines");el("title").textContent=data.title;
+  if(first && !data.lines.some(pending))el("filter").value="all";previousFilter=el("filter").value;show(page,id);
+  el("terms").replaceChildren();for(const [src,target] of Object.entries(data.terms)){const b=document.createElement("button");b.textContent=src+" → "+target;b.onclick=()=>{el("term").value=src;el("target").value=target};el("terms").append(b)}
+}
+async function save(silent=false){
+  if(!current)return;if(silent&&!confirm("确认这段没有对白？重新导出时将移除这条对白字幕。"))return;
+  await api("save",{id:current.id,revision:current.revision,source:silent?"":el("source").value,chinese:silent?"":el("chinese").value,confirmed:silent||el("confirmed").checked});
+  dirty=false;await refresh();message("修改已保存到本机。重新导出后可在成片中看到。")
+}
+el("filter").onchange=()=>{if(!allowLeave()){el("filter").value=previousFilter;return}previousFilter=el("filter").value;show(0)};
+for(const [id,delta] of [["prev",-1],["next",1]])el(id).onclick=()=>{if(allowLeave())show(page+delta)};
+for(const id of ["source","chinese","confirmed"])el(id).oninput=()=>{dirty=true};
+el("save").onclick=action(()=>save());el("silent").onclick=action(()=>save(true));
+el("add").onclick=action(async()=>{if(!allowLeave())return;const s=el("term").value.trim(),t=el("target").value.trim();if(!s||(!t&&!Object.hasOwn(data.terms,s)))throw Error("请填写原文和中文译名。");if(!t&&!confirm("确定移除这条译名吗？"))return;await api("term",{source:s,target:t});el("term").value=el("target").value="";await refresh();message("本片译名已保存。")});
+el("folder").onclick=action(()=>api("folder",{}));
+function setBusy(v){running=v;for(const id of ["save","silent","export","add","source","chinese","confirmed"])el(id).disabled=v}
+async function watch(){const s=await api("status");const was=running;setBusy(!!s.running);if(s.running){message(s.stage+"  "+Math.round((s.fraction||0)*100)+"%");setTimeout(action(watch),800)}else if(was||s.output||s.error){if(was)await refresh();message(s.error||("成片已保存："+s.output))}}
+el("export").onclick=action(async()=>{if(dirty){if(!confirm("保存当前句的修改并导出成片？"))return;await save()}await api("export",{});setBusy(true);await watch()});
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=""}};
+action(async()=>{await refresh(true);await watch()})();
+</script></html>
