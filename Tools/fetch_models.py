@@ -10,6 +10,8 @@ import time
 
 
 MODELS = {
+    "sound": ("mydubber-org/yamnet-onnx", "fc1697c7001385c7aead5a7411cf0474a4812a5d"),
+    "sound-check": ("k2-fsa/sherpa-onnx-zipformer-small-audio-tagging-2024-04-15", "c24f9d0fdf7d0b8c0c4f9733aa0cac51fda10c95"),
     "asr": ("mlx-community/Qwen3-ASR-1.7B-8bit", "a8379a2e2f9e313c9292cdf1af4055ab56d50d55"),
     "align": ("mlx-community/Qwen3-ForcedAligner-0.6B-8bit", "0e1a68e91d815300c7c9754b2a7639378b23db15"),
     "translate-hymt3-7b": ("netprojects/Hy-MT3-7B-MLX-6bit", "2eb89fa10929535dd816c1855c1c883a0325099b"),
@@ -62,6 +64,8 @@ def fetch_model(root, name):
     files = [f for f in json.loads(tree) if f["type"] == "file" and not f["path"].startswith(".")]
     if name == "ja_reference":
         files = [f for f in files if f["path"] in ("README.md", "tokens.txt") or f["path"].endswith(".int8.onnx")]
+    if name == "sound-check":
+        files = [f for f in files if f["path"] in ("README.md", "class_labels_indices.csv", "model.int8.onnx")]
     for info in sorted(files, key=lambda item: -item["size"]):
         leaf = info["path"]
         final = target / leaf
