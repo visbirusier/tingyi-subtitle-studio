@@ -33,8 +33,13 @@ private final class Studio: ObservableObject {
     }
     @Published var jobs = [VideoJob]()
     private var worker: Process?
+    private var reviewChild: Process?
+    private var reviewKey: [String]?
+    private var reviewURL: URL?
+    private(set) var reviewBusy = false
+    @Published var reviewError = ""
     private var current: UUID?
-    var busy: Bool { current != nil }
+    var busy: Bool { current != nil || reviewBusy }
 
     func pick() {
         let panel = NSOpenPanel()
@@ -74,6 +79,78 @@ private final class Studio: ObservableObject {
         else { child.terminate() }
     }
 
+    private func arguments(_ job: VideoJob, _ resources: URL) -> [String] {
+        return ["-B", resources.appendingPathComponent("Engine/worker.py").path,
+                           job.source.path, "--language", job.language,
+                           "--subtitle-mode", job.selectable ? "selectable" : "burned"]
+                           + (job.soundLabels ? [] : ["--no-sound-labels"])
+    }
+
+    private func configure(_ child: Process, _ resources: URL, _ args: [String]) {
+        let runtime = resources.appendingPathComponent("Runtime")
+        child.executableURL = runtime.appendingPathComponent("bin/python3.12")
+        child.arguments = args
+        child.currentDirectoryURL = FileManager.default.temporaryDirectory
+        var environment = ProcessInfo.processInfo.environment
+        environment["PYTHONHOME"] = runtime.path
+        environment.removeValue(forKey: "PYTHONPATH")
+        environment["PYTHONNOUSERSITE"] = "1"
+        environment["PYTHONUTF8"] = "1"
+        environment["PYTHONUNBUFFERED"] = "1"
+        child.environment = environment
+    }
+
+    func closeEditor() {
+        if let child = reviewChild, child.isRunning { child.terminate() }
+        reviewChild = nil
+        reviewKey = nil
+        reviewURL = nil
+        reviewBusy = false
+    }
+
+    func edit(_ job: VideoJob? = nil) {
+        guard let resources = Bundle.main.resourceURL else { return }
+        let saved = UserDefaults.standard
+        let last = saved.url(forKey: "reviewSource").map {
+            VideoJob(source: $0, language: saved.string(forKey: "reviewLanguage") ?? "Japanese",
+                     selectable: saved.bool(forKey: "reviewSelectable"), soundLabels: saved.bool(forKey: "reviewSounds"))
+        }
+        guard let choice = job ?? last else { return }
+        let args = arguments(choice, resources) + ["--editor"]
+        if reviewKey == args, let url = reviewURL, reviewChild?.isRunning == true {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        if reviewBusy { reviewError = "上一部影片正在校对页导出，完成后可以切换。"; return }
+        closeEditor()
+        let child = Process(), pipe = Pipe()
+        configure(child, resources, args)
+        child.standardOutput = pipe
+        child.standardError = FileHandle.nullDevice
+        reviewChild = child
+        reviewKey = args
+        reviewError = ""
+        do { try child.run() }
+        catch { reviewError = error.localizedDescription; return }
+        try? pipe.fileHandleForWriting.close()
+        Task {
+            do {
+                for try await line in pipe.fileHandleForReading.bytes.lines {
+                    guard reviewChild === child, let data = line.data(using: .utf8),
+                          let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                    if let busy = event["review_busy"] as? Bool { reviewBusy = busy }
+                    if let text = event["editor_url"] as? String, let url = URL(string: text) {
+                        reviewURL = url
+                        NSWorkspace.shared.open(url)
+                    }
+                    if let error = event["error"] as? String { reviewError = error }
+                }
+            } catch { if reviewChild === child { reviewError = error.localizedDescription } }
+            if reviewChild === child { reviewBusy = false }
+            try? pipe.fileHandleForReading.close()
+        }
+    }
+
     private func runNext() {
         guard current == nil, let index = jobs.firstIndex(where: { $0.state == .waiting }),
               let resources = Bundle.main.resourceURL else { return }
@@ -83,20 +160,8 @@ private final class Studio: ObservableObject {
         jobs[index].stage = "准备处理"
         let child = Process()
         let pipe = Pipe()
-        let runtime = resources.appendingPathComponent("Runtime")
-        child.executableURL = runtime.appendingPathComponent("bin/python3.12")
-        child.arguments = ["-B", resources.appendingPathComponent("Engine/worker.py").path,
-                           job.source.path, "--language", job.language,
-                           "--subtitle-mode", job.selectable ? "selectable" : "burned"]
-                           + (job.soundLabels ? [] : ["--no-sound-labels"])
-        child.currentDirectoryURL = FileManager.default.temporaryDirectory
-        var environment = ProcessInfo.processInfo.environment
-        environment["PYTHONHOME"] = runtime.path
-        environment.removeValue(forKey: "PYTHONPATH")
-        environment["PYTHONNOUSERSITE"] = "1"
-        environment["PYTHONUTF8"] = "1"
-        environment["PYTHONUNBUFFERED"] = "1"
-        child.environment = environment
+        let args = arguments(job, resources)
+        configure(child, resources, args)
         child.standardOutput = pipe
         child.standardError = pipe
         worker = child
@@ -140,8 +205,13 @@ private final class Studio: ObservableObject {
             try? pipe.fileHandleForReading.close()
             if let result, child.terminationStatus == 0 {
                 jobs[index].output = result
-                let note = reviews > 0 ? "，其中 \(reviews) 条金额待核对" : ""
-                let summary = cueCount == 0 ? "未识别到对白或可确认的声音，可直接观看原片" :
+                let saved = UserDefaults.standard
+                saved.set(job.source, forKey: "reviewSource")
+                saved.set(job.language, forKey: "reviewLanguage")
+                saved.set(job.selectable, forKey: "reviewSelectable")
+                saved.set(job.soundLabels, forKey: "reviewSounds")
+                let note = reviews > 0 ? "，其中 \(reviews) 条待核对" : ""
+                let summary = cueCount == 0 ? "可直接观看原片\(note)" :
                     "已生成 \(cueCount - soundCount) 条对白字幕、\(soundCount) 条声音标注\(note)"
                 finish(index, .done, summary, result.lastPathComponent)
             } else if jobs[index].stage == "正在取消" || child.terminationStatus == 130 {
@@ -211,6 +281,10 @@ private struct StudioView: View {
                     }
                 }
             } else { Spacer(minLength: 0) }
+            if !studio.reviewError.isEmpty { Text(studio.reviewError).foregroundStyle(.red).font(.callout) }
+            if studio.jobs.isEmpty && UserDefaults.standard.url(forKey: "reviewSource") != nil {
+                Button("校对上次字幕…") { studio.edit() }
+            }
             Toggle("用括号标注无对白时的声音", isOn: $studio.soundLabels)
             Text(studio.selectable
                  ? "成片保存在原视频旁边。原画质模式保留原声和画面，可在播放器中开关中文字幕。"
@@ -226,6 +300,7 @@ private struct StudioView: View {
                 Text(job.source.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 if let output = job.output {
+                    Button("校对字幕…") { studio.edit(job) }
                     Button("播放成片") { NSWorkspace.shared.open(output) }
                     Button { NSWorkspace.shared.activateFileViewerSelecting([output]) } label: {
                         Image(systemName: "folder")
@@ -301,5 +376,13 @@ final class SubtitleApp: NSObject, NSApplicationDelegate {
         return true
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !studio.busy }
-    func applicationWillTerminate(_ notification: Notification) { studio.stopWorker() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard studio.reviewBusy else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "校对页正在导出成片。要停止并退出吗？"
+        alert.addButton(withTitle: "继续导出")
+        alert.addButton(withTitle: "停止并退出")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+    func applicationWillTerminate(_ notification: Notification) { studio.stopWorker(); studio.closeEditor() }
 }
