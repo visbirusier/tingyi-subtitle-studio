@@ -10,8 +10,9 @@ from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QThread
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
-                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 from monitor import Monitor, WaveMark
+from review_pane import ReviewPane
 import model_store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,8 +74,13 @@ class Studio(QMainWindow):
         self.completion = None
         self.failure = ""
         self.closing = self.cancelling = False
+        self.pages = QStackedWidget()
+        self.setCentralWidget(self.pages)
+        self.review = None
+        self.review_close_allowed = False
         body = QWidget()
-        self.setCentralWidget(body)
+        body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.pages.addWidget(body)
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -360,8 +366,9 @@ class Studio(QMainWindow):
 
     def open_editor(self):
         args = self.worker_args() if self.selected else json.loads(self.prefs.value("lastReviewArgs"))
-        if self.editor_proc and self.editor_args == args and self.editor_url:
-            QDesktopServices.openUrl(QUrl(self.editor_url))
+        if self.editor_proc and self.editor_args == args:
+            if self.editor_url:
+                self.show_review(self.editor_url)
             return
         if self.editor_proc:
             if self.editor_busy:
@@ -383,7 +390,7 @@ class Studio(QMainWindow):
                     self.editor_busy = event["review_busy"]
                 if "editor_url" in event:
                     self.editor_url = event["editor_url"]
-                    QDesktopServices.openUrl(QUrl(self.editor_url))
+                    self.show_review(self.editor_url)
                 if "error" in event:
                     self.status.setText(event["error"])
         def done(*_):
@@ -397,6 +404,25 @@ class Studio(QMainWindow):
         child.finished.connect(done)
         child.errorOccurred.connect(lambda e: self.status.setText(child.errorString()) if e == QProcess.ProcessError.FailedToStart else None)
         child.start()
+
+    def show_review(self, url):
+        address = QUrl(url)
+        if address.scheme() != "http" or address.host() != "127.0.0.1":
+            self.status.setText("校对页地址无效。请重新打开影片。")
+            return
+        if self.review is None:
+            self.monitor.stop()
+            self.review = ReviewPane(address, self.leave_review, self.pages)
+            self.review.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+            self.pages.addWidget(self.review)
+        self.pages.setCurrentWidget(self.review)
+
+    def leave_review(self):
+        self.pages.setCurrentIndex(0)
+        self.pages.removeWidget(self.review)
+        self.review.deleteLater()
+        self.review = None
+        self.edit_button.setFocus()
 
     def read_worker(self):
         self.buffer += bytes(self.proc.readAllStandardOutput())
@@ -470,6 +496,14 @@ class Studio(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.last_output.parent)))
 
     def closeEvent(self, event):
+        if self.review and not self.closing and not self.review_close_allowed:
+            event.ignore()
+            def confirmed():
+                self.review_close_allowed = True
+                self.close()
+                self.review_close_allowed = False
+            self.review.confirm_leave(confirmed)
+            return
         if self.proc or self.down or self.editor_busy:
             if not self.closing:
                 result = QMessageBox.question(self, "退出听译字幕", "要停止当前任务并退出吗？已保存的识别、翻译和模型下载进度可以继续。")
@@ -490,6 +524,7 @@ class Studio(QMainWindow):
 
 
 def application():
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     font = QFontDatabase.addApplicationFont(str(ROOT / "fonts" / "subtitle.otf"))

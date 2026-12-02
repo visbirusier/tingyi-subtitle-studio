@@ -25,7 +25,7 @@ if [[ ! -f "$build/models/.verified" || "$(cat "$build/models/.verified")" != "$
     echo "$model_revision" > "$build/models/.verified"
 fi
 xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macosx15.0 \
-    -module-cache-path "$build/swift-cache" Sources/Studio.swift Sources/NightMonitor.swift -o "$build/SubtitleStudio"
+    -module-cache-path "$build/swift-cache" Sources/Studio.swift Sources/NightMonitor.swift Sources/ReviewPane.swift -o "$build/SubtitleStudio"
 stage="$(mktemp -d "$build/bundle.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/听译字幕.app"

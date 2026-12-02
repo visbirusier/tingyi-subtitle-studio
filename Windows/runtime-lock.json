@@ -1,4 +1,8 @@
 {
+  "Chromium-LICENSE.txt": {
+    "url": "https://raw.githubusercontent.com/qt/qtwebengine-chromium/b09162cfb22f1cce78638818e5ebc7cc778a7e43/chromium/LICENSE",
+    "sha256": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b"
+  },
   "GPL-3.0-only.txt": {
     "url": "https://raw.githubusercontent.com/qt/qtbase/v6.10.3/LICENSES/GPL-3.0-only.txt",
     "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
@@ -66,6 +70,10 @@
   "protobuf-7.36.2-cp310-abi3-win_amd64.whl": {
     "url": "https://files.pythonhosted.org/packages/8a/55/b77bda4e5e5f5971fb51b07663694690e9afdb9402136c16a522bd621cad/protobuf-7.36.2-cp310-abi3-win_amd64.whl",
     "sha256": "a300819d441e078a5608c0d3c709796bb548136058fda017ae51d425b44fd353"
+  },
+  "pyside6_addons-6.10.3-cp39-abi3-win_amd64.whl": {
+    "url": "https://files.pythonhosted.org/packages/2c/5d/28dc9b8c926c86530c42cab4ed4f1bc43f025da8b7d8a39d3e18f8a937f3/pyside6_addons-6.10.3-cp39-abi3-win_amd64.whl",
+    "sha256": "b465b38d1ec3476a9197441fe6a62a1fac97c45a8094f11c2d7e318aee1e3fb3"
   },
   "pyside6_essentials-6.10.3-cp39-abi3-win_amd64.whl": {
     "url": "https://files.pythonhosted.org/packages/bf/11/7cfcfc74213b8e33aecef6fa05dcedf45e65385155f07486a514a9777b0d/pyside6_essentials-6.10.3-cp39-abi3-win_amd64.whl",

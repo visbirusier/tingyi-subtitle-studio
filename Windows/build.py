@@ -16,7 +16,14 @@ BUILD = ROOT / ".build" / "win"
 CACHE = BUILD / "downloads"
 PAYLOAD = BUILD / "payload"
 BANNED = {".gguf", ".onnx", ".safetensors", ".pth", ".pt", ".ckpt", ".tflite", ".bin", ".ort"}
-QT = {"Core", "Gui", "Widgets", "Network"}
+QT_MODULES = {"Core", "Gui", "Widgets", "Network", "PrintSupport", "WebChannel", "WebEngineCore", "WebEngineWidgets"}
+QT_LIBRARIES = QT_MODULES | {"OpenGL", "Positioning", "Qml", "QmlMeta", "QmlModels", "QmlWorkerScript", "Quick", "QuickWidgets"}
+WEB_FILES = {
+    "QtWebEngineProcess.exe", "opengl32sw.dll", "resources/icudtl.dat", "resources/qtwebengine_resources.pak",
+    "resources/qtwebengine_resources_100p.pak", "resources/qtwebengine_resources_200p.pak",
+    "resources/v8_context_snapshot.bin", "translations/qtwebengine_locales/en-US.pak",
+    "translations/qtwebengine_locales/zh-CN.pak",
+}
 
 
 def digest(path):
@@ -47,6 +54,10 @@ def unpack(wheel, root):
             path = Path(name)
             if name.endswith("/") or path.is_absolute() or ".." in path.parts:
                 continue
+            if name.startswith("PySide6/") and name.removeprefix("PySide6/") in WEB_FILES:
+                # Includes Chromium's V8 startup data from the pinned Qt runtime.
+                copy_member(z, name, root / path)
+                continue
             if path.suffix.lower() in BANNED or path.suffix in {".pyi", ".lib", ".h", ".hpp", ".pdb"}:
                 continue
             if ".data/" in name or "/tests/" in name or name.endswith("/RECORD"):
@@ -60,7 +71,7 @@ def unpack(wheel, root):
                                     "plugins/imageformats/qjpeg.dll", "plugins/imageformats/qico.dll"}:
                         continue
                 elif leaf.startswith("Qt"):
-                    if leaf not in {f"Qt{x}.pyd" for x in QT} | {f"Qt6{x}.dll" for x in QT}:
+                    if leaf not in {f"Qt{x}.pyd" for x in QT_MODULES} | {f"Qt6{x}.dll" for x in QT_LIBRARIES}:
                         continue
                 elif leaf.endswith(".dll"):
                     if not (leaf.startswith(("msvcp140", "vcruntime140")) or leaf in {"pyside6.abi3.dll", "concrt140.dll", "vcomp140.dll"}):
@@ -130,7 +141,7 @@ def prepare():
     for dll in (native / "audio").glob("*.dll"):
         if dll.name.startswith(("msvcp", "vcruntime", "vcomp")):
             shutil.copy2(dll, native / "translation")
-    for name in ("main.py", "monitor.py", "model_store.py", "models.json", "win_worker.py"):
+    for name in ("main.py", "monitor.py", "review_pane.py", "model_store.py", "models.json", "win_worker.py"):
         shutil.copy2(WIN / name, app)
     for name in ("worker.py", "media.py", "timing.py", "currency.py", "sounds.py",
                  "project.py", "quality.py", "preview.py", "review.py", "review.html", "review.js"):
@@ -139,12 +150,16 @@ def prepare():
     shutil.copy2(BUILD / "TingyiStudio.exe", PAYLOAD)
     (PAYLOAD / "fonts").mkdir()
     shutil.copy2(CACHE / "font.otf", PAYLOAD / "fonts" / "subtitle.otf")
-    for name in ("OFL.txt", "audio-license.txt", "llama-license.txt", "LGPL-3.0-only.txt", "GPL-3.0-only.txt"):
+    for name in ("OFL.txt", "audio-license.txt", "llama-license.txt", "LGPL-3.0-only.txt", "GPL-3.0-only.txt", "Chromium-LICENSE.txt"):
         shutil.copy2(CACHE / name, PAYLOAD / "licenses")
     for name in ("FFmpeg-GPL.txt", "HY-MT.txt", "Qwen.txt", "Silero.txt"):
         shutil.copy2(ROOT / "Resources" / "Licenses" / name, PAYLOAD / "licenses")
     shutil.copy2(WIN / "THIRD-PARTY.txt", PAYLOAD / "licenses")
-    weights = [x for x in PAYLOAD.rglob("*") if x.suffix.lower() in BANNED]
+    for name in WEB_FILES:
+        if not (site / "PySide6" / name).is_file():
+            raise FileNotFoundError("Missing Qt WebEngine runtime file: " + name)
+    expected = site / "PySide6" / "resources" / "v8_context_snapshot.bin"
+    weights = [x for x in PAYLOAD.rglob("*") if x.suffix.lower() in BANNED and x != expected]
     if weights:
         raise ValueError(f"Unexpected model data: {weights}")
 
@@ -158,7 +173,7 @@ def release(compiler):
     (BUILD / "remove-files.nsh").write_text("\n".join(commands) + "\n", encoding="utf-8-sig")
     subprocess.run([compiler, "-V2", "-INPUTCHARSET", "UTF8", "-DBUILD=" + str(BUILD), str(WIN/"installer.nsi")],
                    check=True)
-    output = ROOT / "dist" / "听译字幕-1.4.0-Windows-x64-安装包.zip"
+    output = ROOT / "dist" / "听译字幕-1.4.1-Windows-x64-安装包.zip"
     output.parent.mkdir(exist_ok=True)
     temp = output.with_suffix(".tmp")
     with ZipFile(temp, "w", ZIP_STORED) as archive:

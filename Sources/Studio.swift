@@ -36,6 +36,7 @@ private final class Studio: ObservableObject {
     private var reviewChild: Process?
     private var reviewKey: [String]?
     private var reviewURL: URL?
+    @Published var review: ReviewPane?
     private(set) var reviewBusy = false
     @Published var reviewError = ""
     private var current: UUID?
@@ -104,7 +105,7 @@ private final class Studio: ObservableObject {
         guard let choice = job ?? last else { return }
         let args = arguments(choice, resources) + ["--editor"]
         if reviewKey == args, let url = reviewURL, reviewChild?.isRunning == true {
-            NSWorkspace.shared.open(url)
+            review = ReviewPane(url: url)
             return
         }
         if reviewBusy { reviewError = "上一部影片正在校对页导出，完成后可以切换。"; return }
@@ -125,9 +126,10 @@ private final class Studio: ObservableObject {
                     guard reviewChild === child, let data = line.data(using: .utf8),
                           let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
                     if let busy = event["review_busy"] as? Bool { reviewBusy = busy }
-                    if let text = event["editor_url"] as? String, let url = URL(string: text) {
+                    if let text = event["editor_url"] as? String, let url = URL(string: text),
+                       url.scheme == "http", url.host == "127.0.0.1" {
                         reviewURL = url
-                        NSWorkspace.shared.open(url)
+                        review = ReviewPane(url: url)
                     }
                     if let error = event["error"] as? String { reviewError = error }
                 }
@@ -226,6 +228,22 @@ private struct StudioView: View {
     }
 
     var body: some View {
+        if let review = studio.review {
+            VStack(spacing: 0) {
+                HStack {
+                    Button("← 返回影片") {
+                        review.confirmLeave { allowed in if allowed { studio.review = nil } }
+                    }
+                    Spacer()
+                }.padding(.horizontal, 12).padding(.vertical, 5)
+                ReviewBrowser(pane: review)
+            }.background(Night.base).preferredColorScheme(.dark)
+        } else {
+            mainPane
+        }
+    }
+
+    private var mainPane: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 Image(systemName: "waveform").font(.system(size: 16, weight: .medium))
@@ -335,7 +353,7 @@ private struct StudioView: View {
 
 @main
 @MainActor
-final class SubtitleApp: NSObject, NSApplicationDelegate {
+final class SubtitleApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let studio = Studio()
     private var window: NSWindow?
 
@@ -367,8 +385,11 @@ final class SubtitleApp: NSObject, NSApplicationDelegate {
                               backing: .buffered, defer: false)
         window.title = "听译字幕"
         window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = NSHostingView(rootView: StudioView(studio: studio))
+        let host = NSHostingView(rootView: StudioView(studio: studio))
+        host.sizingOptions = []
+        window.contentView = host
         window.minSize = NSSize(width: 560, height: 465)
+        window.delegate = self
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
@@ -389,13 +410,29 @@ final class SubtitleApp: NSObject, NSApplicationDelegate {
         return true
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !studio.busy }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let review = studio.review else { return true }
+        review.confirmLeave { allowed in
+            if allowed { self.studio.review = nil; sender.close() }
+        }
+        return false
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard studio.reviewBusy else { return .terminateNow }
+        if let review = studio.review {
+            review.confirmLeave { allowed in
+                sender.reply(toApplicationShouldTerminate: allowed && self.canStopExport())
+            }
+            return .terminateLater
+        }
+        return canStopExport() ? .terminateNow : .terminateCancel
+    }
+    private func canStopExport() -> Bool {
+        guard studio.reviewBusy else { return true }
         let alert = NSAlert()
         alert.messageText = "校对页正在导出成片。要停止并退出吗？"
         alert.addButton(withTitle: "继续导出")
         alert.addButton(withTitle: "停止并退出")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertSecondButtonReturn
     }
     func applicationWillTerminate(_ notification: Notification) { studio.stopWorker(); studio.closeEditor() }
 }
