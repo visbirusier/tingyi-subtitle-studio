@@ -62,6 +62,10 @@ class Studio(QMainWindow):
         self.output_dir = self.prefs.value("output", "")
         self.down = None
         self.proc = None
+        self.editor_proc = None
+        self.editor_url = ""
+        self.editor_args = None
+        self.editor_busy = False
         self.last_output = None
         self.workdir = None
         self.staged = None
@@ -140,6 +144,8 @@ class Studio(QMainWindow):
         self.open_output = button("打开成片目录", self.reveal)
         self.open_output.hide()
         actions.addWidget(self.open_output)
+        self.edit_button = button("校对字幕…", self.open_editor)
+        actions.addWidget(self.edit_button)
         actions.addStretch()
         self.cancel = button("取消处理", self.cancel_job)
         self.cancel.hide()
@@ -169,6 +175,7 @@ class Studio(QMainWindow):
         for widget in (self.change_models, self.change_output, self.drop, self.mode, self.language, self.sound_labels):
             widget.setEnabled(not busy)
         self.cancel.setVisible(bool(self.proc))
+        self.edit_button.setEnabled(not busy and bool(self.selected or self.prefs.value("lastReviewArgs")))
 
     def pick_video(self):
         file, _ = QFileDialog.getOpenFileName(self, "选择原视频", "", FILTER)
@@ -262,12 +269,7 @@ class Studio(QMainWindow):
         env.insert("TMP", self.workdir.name)
         self.proc.setProcessEnvironment(env)
         self.proc.setProgram(str(ROOT / "runtime" / "python.exe"))
-        args = ["-B", str(ROOT / "app" / "win_worker.py"), str(self.selected), "--models", str(self.models),
-                "--language", self.language.currentData(), "--subtitle-mode", self.mode.currentData()]
-        if not self.sound_labels.isChecked():
-            args.append("--no-sound-labels")
-        if self.output_dir:
-            args.extend(["--output-dir", self.output_dir])
+        args = self.worker_args()
         self.proc.setArguments(args)
         self.proc.readyReadStandardOutput.connect(self.read_worker)
         self.proc.readyReadStandardError.connect(self.read_errors)
@@ -277,6 +279,55 @@ class Studio(QMainWindow):
         self.status.setText("正在启动字幕引擎…")
         self.refresh()
         self.proc.start()
+
+    def worker_args(self):
+        args = ["-B", str(ROOT / "app" / "win_worker.py"), str(self.selected), "--models", str(self.models),
+                "--language", self.language.currentData(), "--subtitle-mode", self.mode.currentData()]
+        if not self.sound_labels.isChecked():
+            args.append("--no-sound-labels")
+        if self.output_dir:
+            args.extend(["--output-dir", self.output_dir])
+        return args
+
+    def open_editor(self):
+        args = self.worker_args() if self.selected else json.loads(self.prefs.value("lastReviewArgs"))
+        if self.editor_proc and self.editor_args == args and self.editor_url:
+            QDesktopServices.openUrl(QUrl(self.editor_url))
+            return
+        if self.editor_proc:
+            if self.editor_busy:
+                self.status.setText("上一部影片正在校对页导出，完成后可以切换。")
+                return
+            self.editor_proc.kill()
+            self.editor_proc.waitForFinished(3000)
+        child = QProcess(self)
+        self.editor_proc, self.editor_args, self.editor_url = child, args, ""
+        child.setProgram(str(ROOT / "runtime" / "python.exe"))
+        child.setArguments(args + ["--editor"])
+        def read():
+            while child.canReadLine():
+                try:
+                    event = json.loads(bytes(child.readLine()).decode("utf-8"))
+                except (ValueError, UnicodeError):
+                    continue
+                if "review_busy" in event:
+                    self.editor_busy = event["review_busy"]
+                if "editor_url" in event:
+                    self.editor_url = event["editor_url"]
+                    QDesktopServices.openUrl(QUrl(self.editor_url))
+                if "error" in event:
+                    self.status.setText(event["error"])
+        def done(*_):
+            read()
+            if self.editor_proc is child:
+                self.editor_proc, self.editor_url, self.editor_busy = None, "", False
+                if self.closing and not self.proc and not self.down:
+                    self.close()
+            child.deleteLater()
+        child.readyReadStandardOutput.connect(read)
+        child.finished.connect(done)
+        child.errorOccurred.connect(lambda e: self.status.setText(child.errorString()) if e == QProcess.ProcessError.FailedToStart else None)
+        child.start()
 
     def read_worker(self):
         self.buffer += bytes(self.proc.readAllStandardOutput())
@@ -312,16 +363,17 @@ class Studio(QMainWindow):
         self.proc.deleteLater()
         self.proc = None
         if self.cancelling:
-            self.status.setText("处理已取消。")
+            self.status.setText("已停止。再次处理同一原片可从已保存的段落继续。")
         elif code == 0 and self.completion and Path(self.completion["output"]).is_file():
             self.last_output = Path(self.completion["output"])
+            self.prefs.setValue("lastReviewArgs", json.dumps(self.worker_args(), ensure_ascii=False))
             self.bar.setValue(1000)
             reviews = self.completion.get("reviews", 0)
-            note = f"  其中 {reviews} 条金额需复核。" if reviews else ""
+            note = f"  有 {reviews} 条待核对，可点「校对字幕」。" if reviews else ""
             sounds = self.completion.get("sounds", 0)
             summary = f'已生成 {self.completion["count"] - sounds} 条对白字幕、{sounds} 条声音标注。{note}'
             if not self.completion["count"]:
-                summary = "未识别到对白或可确认的声音，可直接观看原片。"
+                summary = "可直接观看原片。" + (note or "未检测到可确认的对白或声音。")
             self.status.setText(summary + "\n" + self.last_output.name)
             self.open_output.show()
         else:
@@ -349,16 +401,21 @@ class Studio(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.last_output.parent)))
 
     def closeEvent(self, event):
-        if self.proc or self.down:
+        if self.proc or self.down or self.editor_busy:
             if not self.closing:
-                result = QMessageBox.question(self, "退出听译字幕", "要停止当前任务并退出吗？模型下载可以续传。")
+                result = QMessageBox.question(self, "退出听译字幕", "要停止当前任务并退出吗？已保存的识别、翻译和模型下载进度可以继续。")
                 if result == QMessageBox.StandardButton.Yes:
                     self.closing = True
                     if self.down:
                         self.down.stop.set()
                     self.cancel_job()
+                    if self.editor_busy and self.editor_proc:
+                        self.editor_proc.kill()
             event.ignore()
             return
+        if self.editor_proc:
+            self.editor_proc.kill()
+            self.editor_proc.waitForFinished(3000)
         event.accept()
 
 

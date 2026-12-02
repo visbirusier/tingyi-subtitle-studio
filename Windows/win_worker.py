@@ -117,9 +117,8 @@ def multipart(base, route, audio, fields):
     return post(base, route, bytes(data), {"Content-Type": "multipart/form-data; boundary=" + token})
 
 
-def recognize(pcm, windows, models, language):
-    worker.progress("载入语音和对齐模型", .09)
-    reference = worker.japanese_reference(models / "ja_reference") if language == "Japanese" else None
+@contextmanager
+def acoustics(models, language):
     with tempfile.TemporaryDirectory(prefix="tingyi-asr-") as name:
         work = Path(name)
         port = port_number()
@@ -140,32 +139,38 @@ def recognize(pcm, windows, models, language):
                     wav.writeframes((samples * 32768).astype("<i2").tobytes())
                 return audio.getvalue()
 
-            def transcribe(samples):
-                original = wav_bytes(samples)
+            def decode(samples, hint):
                 fields = {"model": "speech", "language": language}
-                route = "/v1/audio/transcriptions"
-                text = multipart(base, route, original, fields).get("text", "").strip()
-                if text and reference:
-                    hint = worker.japanese_hint(text, reference, samples, use_tagger=False)
-                    if hint:
-                        padded = np.pad(samples, (round(RATE * .08), round(RATE * .12)))
-                        checked = multipart(base, route, wav_bytes(padded), fields | {"prompt": hint})
-                        if corrected := checked.get("text", "").strip():
-                            text = corrected
-                if not text or not any(c.isalnum() for c in text):
-                    return "", []
-                # Align only the final transcript, always against the untouched recording.
-                answer = multipart(base, "/v1/audio/alignments", original,
+                if hint:
+                    fields["prompt"] = hint
+                return multipart(base, "/v1/audio/transcriptions", wav_bytes(samples), fields).get("text", "")
+
+            def align(samples, text):
+                answer = multipart(base, "/v1/audio/alignments", wav_bytes(samples),
                                    {"model": "align", "language": language, "text": text})
                 rate = answer.get("sample_rate") or RATE
-                words = [SimpleNamespace(text=x.get("word") or x.get("text", ""),
-                                         start_time=x["start_sample"] / rate, end_time=x["end_sample"] / rate)
-                         for x in answer.get("words", [])]
-                return text, words
-            return worker.recognize_chunks(pcm, windows, language, transcribe)
+                return [SimpleNamespace(text=x.get("word") or x.get("text", ""),
+                                        start_time=x["start_sample"] / rate, end_time=x["end_sample"] / rate)
+                        for x in answer.get("words", [])]
+            yield decode, align
 
 
-def translate(cues, model_dir, language):
+@contextmanager
+def aligner(models, language):
+    with acoustics(models, language) as (_, align):
+        yield align
+
+
+def recognize(pcm, windows, models, language, project=None):
+    worker.progress("载入语音和对齐模型", .09)
+    reference = worker.japanese_reference(models / "ja_reference") if language == "Japanese" else None
+    with acoustics(models, language) as (decode, align):
+        return worker.recognize_chunks(pcm, windows, language,
+                                       lambda samples: worker.listen(samples, decode, align, reference, False),
+                                       project)
+
+
+def translate(cues, model_dir, language, checkpoint=None, terms=None):
     worker.progress("载入 7B 翻译模型", .54)
     port, key = port_number(), secrets.token_hex(24)
     args = ["--model", str(model_dir.parent / "translation.gguf"), "--host", "127.0.0.1",
@@ -179,7 +184,7 @@ def translate(cues, model_dir, language):
                 answer = post(base, "/v1/chat/completions", data,
                               {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
                 return answer["choices"][0]["message"]["content"] or ""
-            worker.translate_cues(cues, generate, language)
+            worker.translate_cues(cues, generate, language, checkpoint, terms)
 
 
 if __name__ == "__main__":
@@ -193,6 +198,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-sound-labels", dest="sound_labels", action="store_false")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--audit", type=Path)
+    parser.add_argument("--from-project", help=argparse.SUPPRESS)
+    parser.add_argument("--editor", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.models = args.models.resolve()
     args.ffmpeg = ROOT / "native" / "ffmpeg.exe"
@@ -201,9 +208,9 @@ if __name__ == "__main__":
     args.font = ROOT / "fonts" / "subtitle.otf"
     try:
         contain_children()
-        if not ready(args.models, args.sound_labels):
+        if not (args.editor or args.from_project) and not ready(args.models, args.sound_labels):
             raise MediaError("模型尚未就绪，请先点击「下载模型」。")
-        worker.process(args, recognize, translate)
+        worker.process(args, recognize, translate, aligner)
     except Exception as exc:
         worker.emit(error=str(exc))
         traceback.print_exc(file=sys.stderr)
