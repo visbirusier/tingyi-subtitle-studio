@@ -45,7 +45,7 @@ fi
 printf '%s  %s\n' '7ed98ddbad84ccac4cd0aeb3099049280713df825c610a8ed34543318f1b2c49' "$detector" | shasum -a 256 --check
 cp -cR "$runtime" "$resources/Runtime"
 mkdir -p "$resources/Models"
-for model in asr align ja_reference translate-hymt3-7b; do
+for model in asr align ja_reference translate-hymt3-7b sound sound-check; do
     cp -cR "$build/models/$model" "$resources/Models/$model"
 done
 cp -cR "$build/Media" "$resources/Media"
