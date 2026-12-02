@@ -25,7 +25,7 @@ if [[ ! -f "$build/models/.verified" || "$(cat "$build/models/.verified")" != "$
     echo "$model_revision" > "$build/models/.verified"
 fi
 xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macosx15.0 \
-    -module-cache-path "$build/swift-cache" Sources/Studio.swift -o "$build/SubtitleStudio"
+    -module-cache-path "$build/swift-cache" Sources/Studio.swift Sources/NightMonitor.swift -o "$build/SubtitleStudio"
 stage="$(mktemp -d "$build/bundle.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/听译字幕.app"
@@ -33,7 +33,7 @@ resources="$app/Contents/Resources"
 mkdir -p "$resources/Engine" "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
 cp "$build/SubtitleStudio" "$app/Contents/MacOS/"
-cp Engine/*.py Engine/review.html "$resources/Engine/"
+cp Engine/*.py Engine/review.html Engine/review.js "$resources/Engine/"
 cp -R Resources/Icon.icns Resources/Licenses "$resources/"
 detector="$resources/VoiceDetector.onnx"
 if [[ -f Resources/VoiceDetector.onnx ]]; then
