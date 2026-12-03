@@ -9,6 +9,8 @@ from PySide6.QtCore import QProcess, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+INVITATION = "拖入一个或多个视频\n或点击选择"
+
 
 def timestamp(seconds):
     seconds = max(0, int(seconds))
@@ -34,10 +36,10 @@ class WaveMark(QWidget):
 
 class Screen(QPushButton):
     def __init__(self, pick):
-        super().__init__("将视频拖到这里\n或点击选择视频")
+        super().__init__(INVITATION)
         self.image = QPixmap()
         self.setObjectName("screen")
-        self.setAccessibleName("选择或更换原视频")
+        self.setAccessibleName("添加原视频")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.setMinimumHeight(115)
         self.clicked.connect(pick)
@@ -128,17 +130,25 @@ class Monitor(QFrame):
         self.timer.setInterval(80)
         self.timer.timeout.connect(self.tick)
 
-    def load(self, path, language):
+    def clear(self):
         self.stop()
         if self.child:
-            self.child.kill()
+            child, self.child = self.child, None
+            child.kill()
         self.play.setEnabled(False)
         self.length, self.wave.peaks = 0, []
         self.wave.update()
+        self.name.setText("原片预览")
+        self.name.setToolTip("")
+        self.legend.setText("片头原声")
+        self.screen.image = QPixmap()
+        self.screen.setText(INVITATION)
+
+    def load(self, path, language):
+        self.clear()
         self.name.setText(path.name)
         self.name.setToolTip(str(path))
         self.legend.setText("正在读取片头原声…")
-        self.screen.image = QPixmap()
         self.screen.setText("正在读取原片画面…")
         child = QProcess(self)
         self.child = child

@@ -6,17 +6,19 @@ import sys
 import tempfile
 import threading
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QLockFile, QProcess, QProcessEnvironment, QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 from monitor import Monitor, WaveMark
 from review_pane import ReviewPane
+from video_queue import VideoOptions, VideoQueue
 import gpu_runtime
 import model_store
 
 ROOT = Path(__file__).resolve().parent.parent
+APP_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TingyiStudio"
 LANGUAGES = dict(zip("日语 英语 韩语 法语 德语 西班牙语 意大利语 葡萄牙语 俄语".split(),
                      "Japanese English Korean French German Spanish Italian Portuguese Russian".split()))
 FILTER = "视频文件 (*.mp4 *.mkv *.mov *.m4v *.avi *.webm *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv);;所有文件 (*)"
@@ -66,20 +68,18 @@ class Studio(QMainWindow):
         self.prefs = QSettings("TingyiStudio", "Desktop")
         self.adapter = gpu_runtime.detect()
         self.gpu_installed = gpu_runtime.installed(gpu_runtime.storage())
-        local = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TingyiStudio" / "Models"
-        self.models = Path(self.prefs.value("models", str(local)))
-        self.selected = None
+        self.models = Path(self.prefs.value("models", str(APP_DATA / "Models")))
         self.output_dir = self.prefs.value("output", "")
+        self.active_job = None
+        self.preview_for = None
         self.down = None
         self.proc = None
         self.editor_proc = None
         self.editor_url = ""
         self.editor_args = None
         self.editor_busy = False
-        self.last_output = None
         self.workdir = None
         self.staged = None
-        self.completion = None
         self.failure = ""
         self.closing = self.cancelling = False
         self.pages = QStackedWidget()
@@ -183,6 +183,9 @@ class Studio(QMainWindow):
         self.storage_button.toggled.connect(storage.setVisible)
         storage.hide()
         form.addWidget(storage)
+        self.queue = VideoQueue(self.prefs)
+        self.queue.add_requested.connect(self.pick_video)
+        side.addWidget(self.queue)
         side.addWidget(self.settings)
         self.model_status = QLabel()
         self.model_status.setObjectName("sub")
@@ -209,8 +212,10 @@ class Studio(QMainWindow):
         self.start = button("生成中文字幕", self.process)
         self.start.setObjectName("primary")
         side.addWidget(self.start)
-        self.cancel = button("取消处理", self.cancel_job)
+        self.cancel = button("暂停处理", self.cancel_job)
         side.addWidget(self.cancel)
+        self.requeue_button = button("重新排队", self.requeue)
+        side.addWidget(self.requeue_button)
         self.edit_button = button("校对字幕…", self.open_editor)
         side.addWidget(self.edit_button)
         self.open_output = button("打开成片目录", self.reveal)
@@ -223,12 +228,37 @@ class Studio(QMainWindow):
         self.language.currentIndexChanged.connect(self.preview_language)
         self.mode.currentIndexChanged.connect(self.update_footer)
         self.device.currentIndexChanged.connect(self.refresh)
-        self.refresh()
+        self.queue.changed.connect(self.show_job)
+        self.show_job()
+
+    @property
+    def selected(self):
+        job = self.queue.selected
+        return job.path if job else None
+
+    @property
+    def completion(self):
+        job = self.queue.selected
+        return job.completion if job else None
+
+    @property
+    def last_output(self):
+        result = self.completion
+        return Path(result["output"]) if result else None
 
     def preview_language(self):
         self.update_footer()
-        if self.selected:
-            self.monitor.load(self.selected, self.language.currentData())
+        job = self.queue.selected
+        path = job.path if job and job.path.is_file() else None
+        language = job.options.language if job and job.options else self.language.currentData()
+        key = (path, language)
+        if key != self.preview_for:
+            self.preview_for = key
+            if path:
+                self.monitor.load(path, language)
+            else:
+                self.monitor.clear()
+            self.drop.setToolTip(str(path) if path else "")
 
     def update_footer(self):
         mode = "保留原画质" if self.mode.currentData() == "selectable" else "字幕写入画面"
@@ -248,65 +278,100 @@ class Studio(QMainWindow):
         self.refresh()
 
     def refresh(self):
-        busy = bool(self.proc or self.down)
+        busy = bool(self.active_job or self.down or self.editor_busy)
         files = model_store.required_files(self.sound_labels.isChecked())
         missing = sum(item["size"] for item in files if not model_store.verified(self.models / item["file"], item))
         ready = not missing
         self.update_footer()
         self.badge.setText("●  模型就绪" if ready else ("◌  正在下载模型" if self.down else "○  待下载模型"))
         download_title = "NVIDIA 加速组件" if self.down and self.down.acceleration else "模型下载"
-        self.heading.setText("任务进度" if self.proc else (download_title if self.down else ("字幕已生成" if self.last_output else "影片设置")))
+        self.heading.setText("任务进度" if self.active_job else (download_title if self.down else "影片设置"))
         self.bar.setVisible(bool(busy or self.last_output))
         self.settings.setVisible(not busy)
         self.gpu_button.setVisible(bool(self.adapter and not self.gpu_installed and self.device.currentData() == "auto"))
         self.model_button.setVisible(bool(self.down) or (not ready and not self.proc))
         self.model_status.setVisible(bool(self.down) or (not ready and not self.proc))
-        self.start.setVisible(not busy)
-        self.edit_button.setVisible(not busy and bool(self.selected or self.prefs.value("lastReviewArgs")))
+        waiting = any(job.pending for job in self.queue.jobs)
+        multiple = len(self.queue.jobs) > 1
+        self.start.setVisible(not busy and (waiting or not multiple))
+        job = self.queue.selected
+        start_text = "开始处理队列" if multiple else "生成中文字幕"
+        if not multiple and job and not job.pending:
+            start_text = "重试此影片" if job.error else "重新生成字幕"
+        self.start.setText(start_text)
+        self.start.setToolTip("按队列从上到下处理，待处理影片共用当前设置。" if multiple else "")
+        self.requeue_button.setVisible(not busy and multiple and bool(job and not job.pending))
         if not self.down:
             amount = f"{missing / 1e6:.1f} MB" if missing < 1e9 else f"{missing / 1e9:.2f} GB"
             self.model_status.setText("模型已就绪，可以离线使用。" if ready else
                                       f"待准备的模型约 {amount}，可暂停续传。")
             self.model_button.setText("模型已就绪" if ready else "下载模型")
         self.model_button.setEnabled(bool(self.down) or (not self.proc and not ready))
-        self.start.setEnabled(bool(self.selected and ready and not busy))
+        self.start.setEnabled(bool((waiting or (job and not multiple)) and ready and not busy))
         for widget in (self.change_models, self.change_output, self.drop, self.mode, self.language, self.device, self.sound_labels):
             widget.setEnabled(not busy)
+        self.queue.set_busy(busy)
+        self.cancel.setText("暂停队列" if multiple else "暂停处理")
         self.cancel.setVisible(bool(self.proc))
-        self.edit_button.setEnabled(not busy and bool(self.selected or self.prefs.value("lastReviewArgs")))
+        self.cancel.setEnabled(not self.cancelling)
+        can_edit = not busy and bool((self.selected and self.selected.is_file()) or
+                                     (not self.selected and self.prefs.value("lastReviewArgs")))
+        self.edit_button.setVisible(can_edit)
+        self.edit_button.setEnabled(can_edit)
+        output = self.last_output
+        self.open_output.setVisible(not busy and bool(output and output.is_file()))
 
     def pick_video(self):
-        file, _ = QFileDialog.getOpenFileName(self, "选择原视频", "", FILTER)
-        if file:
-            self.select(Path(file))
+        files, _ = QFileDialog.getOpenFileNames(self, "添加视频", "", FILTER)
+        self.add_videos(Path(file) for file in files)
 
     def select(self, path):
-        if not path.is_file():
-            return
-        self.selected = path.resolve()
-        self.monitor.load(self.selected, self.language.currentData())
-        self.drop.setToolTip(str(self.selected))
-        self.last_output = None
-        self.device_status.hide()
-        self.open_output.hide()
-        self.bar.setValue(0)
-        self.status.setText("已选择原视频。" if model_store.ready(self.models, self.sound_labels.isChecked())
-                            else "下载模型后即可生成中文字幕。")
+        self.add_videos([path])
+
+    def add_videos(self, files):
+        return not (self.active_job or self.down or self.editor_busy) and self.queue.add(files)
+
+    def show_job(self, *, keep_device=False):
+        self.preview_language()
+        if not keep_device:
+            self.device_status.hide()
+        job = self.queue.selected
+        self.bar.setValue(1000 if self.completion else 0)
+        if job is None:
+            status = "请选择原视频。"
+        elif job.error:
+            status = "处理失败。\n" + job.error
+        elif job.completion:
+            result = job.completion
+            sounds = result.get("sounds", 0)
+            status = (f'已生成 {result["count"] - sounds} 条对白字幕、{sounds} 条声音标注。' if result["count"]
+                      else "未检测到可确认的对白或声音，可直接观看原片。")
+            if result.get("reviews"):
+                status += f'  有 {result["reviews"]} 条待核对。'
+            output = self.last_output
+            status += "\n" + (output.name if output.is_file() else "成片文件已移动或删除，可重新生成。")
+        else:
+            status = "已加入队列。" if job.path.is_file() else "找不到原片。请检查原片位置或连接存储盘。"
+        self.status.setText(status)
         self.refresh()
 
+    def requeue(self):
+        job = self.queue.selected
+        if not job or self.active_job or self.down or self.editor_busy:
+            return
+        job.error = ""
+        job.completion = job.options = None
+        self.queue.commit()
+
     def dragEnterEvent(self, event):
-        if not self.proc and not self.down and event.mimeData().hasUrls():
+        if not (self.active_job or self.down or self.editor_busy) and event.mimeData().hasUrls():
             if any(x.isLocalFile() and Path(x.toLocalFile()).is_file() for x in event.mimeData().urls()):
                 event.acceptProposedAction()
 
     def dropEvent(self, event):
-        files = [Path(x.toLocalFile()) for x in event.mimeData().urls() if x.isLocalFile()]
-        if not self.proc and not self.down:
-            for path in files:
-                if path.is_file():
-                    self.select(path)
-                    event.acceptProposedAction()
-                    break
+        files = (Path(x.toLocalFile()) for x in event.mimeData().urls() if x.isLocalFile())
+        if self.add_videos(files):
+            event.acceptProposedAction()
 
     def pick_output(self):
         path = QFileDialog.getExistingDirectory(self, "选择成片保存目录", self.output_dir or str(Path.home()))
@@ -325,6 +390,8 @@ class Studio(QMainWindow):
             self.refresh()
 
     def download(self, *, acceleration=False):
+        if self.active_job or self.editor_busy:
+            return
         if self.down:
             self.down.stop.set()
             self.model_button.setEnabled(False)
@@ -356,24 +423,45 @@ class Studio(QMainWindow):
             self.close()
 
     def process(self):
-        if self.proc or self.down or not self.selected or not model_store.ready(self.models, self.sound_labels.isChecked()):
+        if (self.active_job or self.down or self.editor_busy or
+                not model_store.ready(self.models, self.sound_labels.isChecked())):
             return
-        self.last_output = self.completion = self.staged = None
+        job = self.next_job()
+        if job is None and len(self.queue.jobs) == 1:
+            job = self.queue.selected
+        if job:
+            self.launch_job(job)
+
+    def next_job(self):
+        return next((job for job in self.queue.jobs if job.pending), None)
+
+    def launch_job(self, job):
+        self.active_job = job
+        job.options = self.video_options()
+        job.completion = None
+        job.error = ""
+        self.queue.save()
+        self.queue.redraw(active=job)
+        self.preview_language()
+        self.run_result = self.staged = None
         self.cancelling = False
         self.failure = ""
         self.device_status.hide()
         self.buffer = b""
         self.stderr = b""
-        self.open_output.hide()
-        self.workdir = tempfile.TemporaryDirectory(prefix="tingyi-job-")
+        try:
+            self.workdir = tempfile.TemporaryDirectory(prefix="tingyi-job-")
+        except OSError as error:
+            job.error = f"无法创建字幕工作目录。\n{error}"
+            self.finish_job(advance=False)
+            return
         self.proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("TEMP", self.workdir.name)
         env.insert("TMP", self.workdir.name)
         self.proc.setProcessEnvironment(env)
         self.proc.setProgram(str(ROOT / "runtime" / "python.exe"))
-        args = self.worker_args()
-        self.proc.setArguments(args)
+        self.proc.setArguments(self.worker_args(job.path, job.options))
         self.proc.readyReadStandardOutput.connect(self.read_worker)
         self.proc.readyReadStandardError.connect(self.read_errors)
         self.proc.finished.connect(self.finished)
@@ -383,19 +471,30 @@ class Studio(QMainWindow):
         self.refresh()
         self.proc.start()
 
-    def worker_args(self):
-        args = ["-B", str(ROOT / "app" / "win_worker.py"), str(self.selected), "--models", str(self.models),
-                "--language", self.language.currentData(), "--subtitle-mode", self.mode.currentData(),
+    def video_options(self):
+        return VideoOptions(self.language.currentData(), self.mode.currentData(), self.sound_labels.isChecked(),
+                            self.output_dir)
+
+    def worker_args(self, source=None, options=None):
+        options = options or self.video_options()
+        args = ["-B", str(ROOT / "app" / "win_worker.py"), str(source or self.selected), "--models", str(self.models),
+                "--language", options.language, "--subtitle-mode", options.subtitle_mode,
                 "--device", self.device.currentData()]
-        if not self.sound_labels.isChecked():
+        if not options.sound_labels:
             args.append("--no-sound-labels")
-        if self.output_dir:
-            args.extend(["--output-dir", self.output_dir])
+        if options.output_dir:
+            args.extend(["--output-dir", options.output_dir])
         return args
 
     def open_editor(self):
-        args = self.worker_args() if self.selected else json.loads(self.prefs.value("lastReviewArgs"))
-        if not self.selected:
+        if self.active_job or self.down or self.closing:
+            return
+        job = self.queue.selected
+        if job:
+            args = self.worker_args(job.path, job.options)
+        else:
+            args = json.loads(self.prefs.value("lastReviewArgs"))
+            args[1] = str(ROOT / "app" / "win_worker.py")
             if "--device" in args:
                 args[args.index("--device") + 1] = self.device.currentData()
             else:
@@ -422,6 +521,7 @@ class Studio(QMainWindow):
                     continue
                 if "review_busy" in event:
                     self.editor_busy = event["review_busy"]
+                    self.refresh()
                 if "editor_url" in event:
                     self.editor_url = event["editor_url"]
                     self.show_review(self.editor_url)
@@ -433,6 +533,8 @@ class Studio(QMainWindow):
                 self.editor_proc, self.editor_url, self.editor_busy = None, "", False
                 if self.closing and not self.proc and not self.down:
                     self.close()
+                else:
+                    self.refresh()
             child.deleteLater()
         child.readyReadStandardOutput.connect(read)
         child.finished.connect(done)
@@ -466,11 +568,11 @@ class Studio(QMainWindow):
                 item = json.loads(data.decode("utf-8").strip())
             except (ValueError, UnicodeError):
                 continue
-            if "stage" in item:
+            if "stage" in item and not self.cancelling:
                 self.status.setText(item["stage"] + "   " + item.get("detail", ""))
                 self.bar.setValue(round(1000 * item["fraction"]))
             elif "output" in item:
-                self.completion = item
+                self.run_result = item
             elif "staging_dir" in item:
                 self.staged = Path(item["staging_dir"])
             elif "device_status" in item:
@@ -485,33 +587,25 @@ class Studio(QMainWindow):
     def failed_start(self, error):
         if self.proc and error == QProcess.ProcessError.FailedToStart:
             self.failure = self.proc.errorString()
-            self.finished(-1)
+            self.finished(-1, startup_failed=True)
 
-    def finished(self, code, *_):
+    def finished(self, code, *_, startup_failed=False):
         if not self.proc:
             return
+        job = self.active_job
         self.read_worker()
         self.read_errors()
+        self.proc.blockSignals(True)
         self.proc.deleteLater()
         self.proc = None
-        if self.cancelling:
-            self.status.setText("已停止。再次处理同一原片可从已保存的段落继续。")
-        elif code == 0 and self.completion and Path(self.completion["output"]).is_file():
-            self.last_output = Path(self.completion["output"])
-            self.prefs.setValue("lastReviewArgs", json.dumps(self.worker_args(), ensure_ascii=False))
-            self.bar.setValue(1000)
-            reviews = self.completion.get("reviews", 0)
-            note = f"  有 {reviews} 条待核对，可点「校对字幕」。" if reviews else ""
-            sounds = self.completion.get("sounds", 0)
-            summary = f'已生成 {self.completion["count"] - sounds} 条对白字幕、{sounds} 条声音标注。{note}'
-            if not self.completion["count"]:
-                summary = "可直接观看原片。" + (note or "未检测到可确认的对白或声音。")
-            self.status.setText(summary + "\n" + self.last_output.name)
-            self.open_output.show()
-        else:
-            self.status.setText(self.failure or self.stderr.decode("utf-8", "replace")[-500:] or f"处理失败（{code}）。")
+        if code == 0 and self.run_result and Path(self.run_result["output"]).is_file():
+            job.completion = self.run_result
+            self.prefs.setValue("lastReviewArgs", json.dumps(self.worker_args(job.path, job.options), ensure_ascii=False))
+        elif not self.cancelling:
+            job.error = self.failure or self.stderr.decode("utf-8", "replace")[-500:] or f"字幕引擎退出（{code}）。"
         if self.staged and self.staged.name.startswith(".subtitle-"):
-            permitted = {self.selected.parent, Path(self.output_dir or self.selected.parent), Path.home() / "Videos" / "听译字幕"}
+            requested = Path(job.options.output_dir) if job.options.output_dir else job.path.parent
+            permitted = {job.path.parent, requested, Path.home() / "Videos" / "听译字幕"}
             if self.staged.parent in permitted:
                 shutil.rmtree(self.staged, ignore_errors=True)
         try:
@@ -519,13 +613,28 @@ class Studio(QMainWindow):
         except OSError:
             pass
         self.workdir = None
-        self.refresh()
+        self.finish_job(advance=not (self.cancelling or startup_failed))
+
+    def finish_job(self, *, advance):
+        self.active_job = None
+        self.queue.save()
         if self.closing:
             self.close()
+            return
+        job = self.next_job() if advance else None
+        if job:
+            self.launch_job(job)
+            return
+        self.queue.redraw()
+        self.show_job(keep_device=True)
+        if self.cancelling:
+            self.status.setText("已暂停。再次开始会从已保存的进度继续。")
 
     def cancel_job(self):
         if self.proc:
             self.cancelling = True
+            self.cancel.setEnabled(False)
+            self.status.setText("正在暂停处理…")
             self.proc.kill()
 
     def reveal(self):
@@ -543,7 +652,7 @@ class Studio(QMainWindow):
             return
         if self.proc or self.down or self.editor_busy:
             if not self.closing:
-                result = QMessageBox.question(self, "退出听译字幕", "要停止当前任务并退出吗？已保存的识别、翻译和模型下载进度可以继续。")
+                result = QMessageBox.question(self, "退出听译字幕", "要停止当前任务并退出吗？队列顺序和已保存的字幕及下载进度会保留。")
                 if result == QMessageBox.StandardButton.Yes:
                     self.closing = True
                     if self.down:
@@ -590,6 +699,9 @@ def application():
       QProgressBar {background:#273136;color:#e5e8e4;border:1px solid #505d62;text-align:center;border-radius:4px;min-height:17px;}
       QProgressBar::chunk {background:#596f67;border-radius:3px;}
       QComboBox QAbstractItemView {color:#e5e8e4;background:#303b42;selection-background-color:#495952;}
+      QWidget#panel QListWidget#videoQueue {background:#273136;border:1px solid #505d62;border-radius:5px;}
+      QListWidget#videoQueue::item {padding:5px 8px;}
+      QListWidget#videoQueue::item:selected {color:#edf0eb;background:#465951;}
       QCheckBox::indicator {width:16px;height:16px;}
     """)
     return app
@@ -597,8 +709,22 @@ def application():
 
 if __name__ == "__main__":
     app = application()
+    try:
+        APP_DATA.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        QMessageBox.warning(None, "听译字幕", f"无法访问保存处理队列的目录。\n{error}")
+        sys.exit(1)
+    lock = QLockFile(str(APP_DATA / "video-queue.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock():
+        message = ("请在已打开的听译字幕窗口中使用处理队列。" if lock.error() == QLockFile.LockError.LockFailedError
+                   else "无法在本机保存处理队列。请检查当前用户的文件夹权限。")
+        QMessageBox.information(None, "听译字幕", message)
+        sys.exit(1)
     window = Studio()
     if len(sys.argv) > 1:
-        window.select(Path(sys.argv[1]))
+        window.add_videos(Path(file) for file in sys.argv[1:])
     window.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    lock.unlock()
+    sys.exit(code)
