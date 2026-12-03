@@ -219,8 +219,12 @@ class Monitor(QFrame):
 
     def shutdown(self):
         self.stop()
-        if self.child:
-            child, self.child = self.child, None
-            child.kill()
-            child.waitForFinished(2000)
+        self.child = None
+        for process in self.findChildren(QProcess):
+            # Switching files can leave canceled reads awaiting their exit signal.
+            process.blockSignals(True)
+            if process.state() != QProcess.ProcessState.NotRunning:
+                process.kill()
+                process.waitForFinished(2000)
+            process.deleteLater()
         self.storage.cleanup()

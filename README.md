@@ -1,10 +1,10 @@
 # 听译字幕
 
-听译字幕可以把没有原始字幕的视频转成带简体中文字幕的成片，默认识别日语，也能用中文全角括号标出无对白时的声音。Windows 1.6.0 支持 Windows 10/11 x64，macOS 1.4.1 支持配备 Apple 芯片的 macOS 15 及以上版本。视频和声音均在本机处理。
+听译字幕可以把没有原始字幕的视频转成带简体中文字幕的成片，默认识别日语，也能用中文全角括号标出无对白时的声音。Windows 1.6.1 支持 Windows 10/11 x64，macOS 1.4.1 支持配备 Apple 芯片的 macOS 15 及以上版本。视频和声音均在本机处理。
 
 ## 使用
 
-[下载 Windows 1.6.0 安装包](https://github.com/visbirusier/tingyi-subtitle-studio/releases/download/v1.6.0/Tingyi-1.6.0-Windows-x64.zip)。升级时退出旧版，再解压并运行安装程序。已有的模型、加速组件、工程和校对记录可以继续使用。
+[下载 Windows 1.6.1 安装包](https://github.com/visbirusier/tingyi-subtitle-studio/releases/download/v1.6.1/Tingyi-1.6.1-Windows-x64.zip)。升级时退出旧版，再解压并运行安装程序。已有的模型、加速组件、工程和校对记录可以继续使用。
 
 - **Windows**　解压安装包，双击「安装听译字幕.exe」。首次打开时可在「模型目录」选择存储盘，再点「下载模型」。完整下载约 12.55 GB，支持暂停和续传，建议预留 15 GB。从 1.1 升级可沿用原模型目录，使用声音标注只需补约 43.2 MB。拖入一部影片后点「生成中文字幕」，也可以一次加入多部影片。[Windows 首次使用说明](Windows/首次使用.txt)
 - **macOS**　双击构建生成的「听译字幕.app」，拖入视频或点「选择视频」。可一次选择多个文件，应用逐个处理。模型与视频编码工具随构建生成的应用一起提供，完成后可点「播放成片」。
@@ -91,7 +91,7 @@ python3 -m venv .venv
 .venv/bin/python Windows/build.py
 ~~~
 
-脚本下载并校验固定版本的 Windows 运行时，生成 `dist/听译字幕-1.6.0-Windows-x64-安装包.zip`。模型和可选 NVIDIA 加速组件在应用内下载。[Windows 构建依赖清单](Windows/runtime-lock.json)
+脚本下载并校验固定版本的 Windows 运行时，生成 `dist/听译字幕-1.6.1-Windows-x64-安装包.zip`。模型和可选 NVIDIA 加速组件在应用内下载。[Windows 构建依赖清单](Windows/runtime-lock.json)
 
 ## 示例来源
 

@@ -6,7 +6,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtCore import QMimeData, QSettings, QUrl
+from PySide6.QtCore import QMimeData, QProcess, QSettings, QUrl
 
 import main
 
@@ -121,7 +121,11 @@ def check():
             assert all(job.completion for job in window.queue.jobs)
             assert read_trace()[-2:] == ['start broken', 'end broken']
             assert read_trace().count('start last') == 1
+            for row in (0, 1, 2):
+                window.queue.view.setCurrentRow(row)
             assert window.close()
+            assert all(process.state() == QProcess.ProcessState.NotRunning
+                       for process in window.monitor.findChildren(QProcess))
     print('Verified multi-file import, reordering, sequential subprocesses, pause/reopen and retry.')
 
 
