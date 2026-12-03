@@ -245,7 +245,9 @@ def translation_server(model_dir, key, device):
             "--threads", str(THREADS), "--no-webui"]
     if device:
         # Leave the context fixed. llama.cpp fits GPU layers to currently free VRAM.
-        args.extend(["--device", f"CUDA{device.index}", "--n-gpu-layers", "auto", "--fit", "on", "--fit-target", "1024"])
+        # The model loader reports its layer count at trace verbosity in b12760.
+        args.extend(["--device", f"CUDA{device.index}", "--n-gpu-layers", "auto", "--fit", "on",
+                     "--fit-target", "1024", "--verbosity", "4"])
     else:
         args.extend(["--n-gpu-layers", "0"])
     with tempfile.TemporaryDirectory(prefix="tingyi-mt-") as folder:
@@ -253,10 +255,11 @@ def translation_server(model_dir, key, device):
         with server(engine_path("translation", device), args, port, work) as base:
             placement = "CPU"
             if device:
-                layers = re.search(rb"offloaded (\d+)/(\d+) layers to GPU", (work / "native.log").read_bytes())
-                if not layers or not int(layers[1]):
+                reports = re.findall(rb"offloaded (\d+)/(\d+) layers to GPU", (work / "native.log").read_bytes())
+                if not reports or not int(reports[-1][0]):
                     raise NativeFailure("引擎未确认任何翻译层已载入显卡。")
-                placement = f"{device.name} · GPU {int(layers[1])}/{int(layers[2])} 层"
+                offloaded, total = map(int, reports[-1])
+                placement = f"{device.name} · GPU {offloaded}/{total} 层"
             yield base, placement
 
 

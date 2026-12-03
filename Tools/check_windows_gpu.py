@@ -60,7 +60,10 @@ def check_placement():
     @contextmanager
     def native(binary, args, _port, directory):
         if binary.name == "llama-server.exe":
-            (directory / "native.log").write_text(f"offloaded {gpu_layers}/33 layers to GPU\n")
+            # b12760 hides model-loader INFO at its default verbosity of 3.
+            verbose = "--verbosity" in args and int(args[args.index("--verbosity") + 1]) >= 4
+            logs = f"offloaded 33/33 layers to GPU\noffloaded {gpu_layers}/33 layers to GPU\n" if verbose else ""
+            (directory / "native.log").write_text(logs)
             launches.append((binary, args))
         else:
             launches.append((binary, json.loads((directory / "server.json").read_text(encoding="utf-8"))))
