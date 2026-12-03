@@ -1,0 +1,26 @@
+[
+  {
+    "engine": "audio",
+    "label": "NVIDIA 语音引擎",
+    "file": "audio-v0.9.6-bin-windows-x64-cuda12.4.zip",
+    "size": 471249296,
+    "sha256": "ff7783e29b02e9006fa4304b9cdeffa030cd5a184998090f769f0a1d221b2698",
+    "url": "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.6/audio-v0.9.6-bin-windows-x64-cuda12.4.zip"
+  },
+  {
+    "engine": "translation",
+    "label": "NVIDIA 翻译引擎",
+    "file": "llama-b12760-bin-win-cuda-12.4-x64.zip",
+    "size": 357970843,
+    "sha256": "73700780b6b10160ecebbeaf178211b117bb4b8ef73e4f4e1dcd9c8d1cbdd3f7",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12760/llama-b12760-bin-win-cuda-12.4-x64.zip"
+  },
+  {
+    "engine": "cuda",
+    "label": "CUDA 12.4 运行库",
+    "file": "audio-v0.9.6-cudart-windows-x64-cuda12.4.zip",
+    "size": 607273675,
+    "sha256": "283fbf6927021b8e73cd22e6c3c300c2d12adb66361bc1d392401e1ca2759297",
+    "url": "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.6/audio-v0.9.6-cudart-windows-x64-cuda12.4.zip"
+  }
+]

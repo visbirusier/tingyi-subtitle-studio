@@ -126,7 +126,7 @@ def request_range(item, start, stop_at, sslctx, pause):
             last = exc
             if pause.wait(min(3, attempt + .3)):
                 raise Paused()
-    raise RuntimeError(f"{item['label']} 下载中断，点击下载模型可续传。\n{last}")
+    raise RuntimeError(f"{item['label']} 下载中断。再次点击下载可续传。\n{last}")
 
 
 def stream_without_ranges(url, destination, size, ctx, pause, notify):
@@ -138,12 +138,12 @@ def stream_without_ranges(url, destination, size, ctx, pause, notify):
             check_pause(pause)
             data = response.read(min(1 << 20, size - position))
             if not data:
-                raise OSError("模型传输提前结束，请重试。")
+                raise OSError("文件传输提前结束，请重试。")
             out.write(data)
             position += len(data)
             notify(position)
         if response.read(1):
-            raise OSError("模型大小与清单不符。")
+            raise OSError("文件大小与清单不符。")
 
 
 def download(root, stop, on_progress, files=None):
@@ -159,7 +159,7 @@ def download(root, stop, on_progress, files=None):
                 credit = partial.stat().st_size if partial.is_file() else 0
                 remaining += item["size"] - (credit if credit <= item["size"] else 0)
         if shutil.disk_usage(root).free < remaining + (64 << 20):
-            raise RuntimeError(f"模型盘空间不足，还需约 {remaining / 1e9:.2f} GB。可以更换模型目录。")
+            raise RuntimeError(f"下载目录所在磁盘空间不足，待下载文件约 {remaining / 1e9:.2f} GB。")
         completed = 0
         for item in items:
             check_pause(stop)
@@ -198,7 +198,7 @@ def download(root, stop, on_progress, files=None):
                     on_progress(completed + size, total, "正在校验 · " + name)
                     if not valid_hash(partial, item, stop):
                         partial.unlink()
-                        raise RuntimeError(name + "的校验未通过，请点击下载模型重新获取该文件。")
+                        raise RuntimeError(name + "的校验未通过，请重新下载该文件。")
                     os.replace(partial, path)
                 marker = path.with_name(path.name + ".verified")
                 temp = marker.with_suffix(".verified.tmp")

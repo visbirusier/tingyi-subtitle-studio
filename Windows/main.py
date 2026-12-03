@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, Q
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 from monitor import Monitor, WaveMark
 from review_pane import ReviewPane
+import gpu_runtime
 import model_store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,9 +25,10 @@ FILTER = "视频文件 (*.mp4 *.mkv *.mov *.m4v *.avi *.webm *.ts *.mts *.m2ts *
 class ModelDownload(QThread):
     changed = Signal(float, str)
 
-    def __init__(self, directory, parent, sound_labels=True):
+    def __init__(self, directory, parent, sound_labels=True, acceleration=False):
         super().__init__(parent)
         self.directory = directory
+        self.acceleration = acceleration
         self.files = model_store.required_files(sound_labels)
         self.stop = threading.Event()
         self.outcome = ("error", "下载未完成。")
@@ -35,8 +37,12 @@ class ModelDownload(QThread):
         def update(n, total, name):
             self.changed.emit(n / total, f"{name}    {n / 1e9:.2f} / {total / 1e9:.2f} GB")
         try:
-            model_store.download(self.directory, self.stop, update, self.files)
-            self.outcome = ("ready", "模型已就绪，可离线处理视频。")
+            if self.acceleration:
+                gpu_runtime.install(gpu_runtime.storage(), self.stop, update)
+                self.outcome = ("ready", "NVIDIA 加速组件已就绪。选择「自动」即可使用。")
+            else:
+                model_store.download(self.directory, self.stop, update, self.files)
+                self.outcome = ("ready", "模型已就绪，可离线处理视频。")
         except model_store.Paused:
             self.outcome = ("paused", "下载已暂停。再次点击可续传。")
         except Exception as error:
@@ -58,6 +64,8 @@ class Studio(QMainWindow):
         self.setMinimumSize(510, 470)
         self.setAcceptDrops(True)
         self.prefs = QSettings("TingyiStudio", "Desktop")
+        self.adapter = gpu_runtime.detect()
+        self.gpu_installed = gpu_runtime.installed(gpu_runtime.storage())
         local = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TingyiStudio" / "Models"
         self.models = Path(self.prefs.value("models", str(local)))
         self.selected = None
@@ -124,12 +132,16 @@ class Studio(QMainWindow):
         form = QVBoxLayout(self.settings)
         form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(7)
-        self.language, self.mode = QComboBox(), QComboBox()
+        self.language, self.mode, self.device = QComboBox(), QComboBox(), QComboBox()
         for label, value in LANGUAGES.items():
             self.language.addItem(label, value)
         self.mode.addItem("保留原画质，可开关字幕", "selectable")
         self.mode.addItem("将字幕写入画面（MP4）", "burned")
-        for title, combo, key in (("原声语言", self.language, "language"), ("字幕输出", self.mode, "mode")):
+        self.device.addItem("自动 · " + (self.adapter.name if self.adapter else "CPU"), "auto")
+        self.device.addItem("仅 CPU", "cpu")
+        self.device.setToolTip("自动检测支持 CUDA 12 的 NVIDIA 驱动，按可用显存分配翻译模型。")
+        for title, combo, key in (("原声语言", self.language, "language"), ("字幕输出", self.mode, "mode"),
+                                  ("推理设备", self.device, "device")):
             row = QHBoxLayout()
             row.addWidget(QLabel(title))
             row.addWidget(combo, 1)
@@ -139,6 +151,9 @@ class Studio(QMainWindow):
             if ix >= 0:
                 combo.setCurrentIndex(ix)
             combo.currentIndexChanged.connect(lambda _, c=combo, k=key: self.prefs.setValue(k, c.currentData()))
+        self.gpu_button = button(f"下载 NVIDIA 加速组件（{gpu_runtime.TOTAL / 1e9:.2f} GB）",
+                                 lambda: self.download(acceleration=True))
+        form.addWidget(self.gpu_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.sound_labels = QCheckBox("用括号标注无对白时的声音")
         self.sound_labels.setChecked(self.prefs.value("soundLabels", True, type=bool))
         self.sound_labels.toggled.connect(self.sound_setting_changed)
@@ -186,6 +201,11 @@ class Studio(QMainWindow):
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         side.addWidget(self.status)
+        self.device_status = QLabel()
+        self.device_status.setObjectName("sub")
+        self.device_status.setWordWrap(True)
+        self.device_status.hide()
+        side.addWidget(self.device_status)
         self.start = button("生成中文字幕", self.process)
         self.start.setObjectName("primary")
         side.addWidget(self.start)
@@ -202,6 +222,7 @@ class Studio(QMainWindow):
         layout.addWidget(self.footer)
         self.language.currentIndexChanged.connect(self.preview_language)
         self.mode.currentIndexChanged.connect(self.update_footer)
+        self.device.currentIndexChanged.connect(self.refresh)
         self.refresh()
 
     def preview_language(self):
@@ -233,11 +254,13 @@ class Studio(QMainWindow):
         ready = not missing
         self.update_footer()
         self.badge.setText("●  模型就绪" if ready else ("◌  正在下载模型" if self.down else "○  待下载模型"))
-        self.heading.setText("任务进度" if self.proc else ("模型下载" if self.down else ("字幕已生成" if self.last_output else "影片设置")))
+        download_title = "NVIDIA 加速组件" if self.down and self.down.acceleration else "模型下载"
+        self.heading.setText("任务进度" if self.proc else (download_title if self.down else ("字幕已生成" if self.last_output else "影片设置")))
         self.bar.setVisible(bool(busy or self.last_output))
         self.settings.setVisible(not busy)
-        self.model_button.setVisible(not ready and not self.proc)
-        self.model_status.setVisible(not ready and not self.proc)
+        self.gpu_button.setVisible(bool(self.adapter and not self.gpu_installed and self.device.currentData() == "auto"))
+        self.model_button.setVisible(bool(self.down) or (not ready and not self.proc))
+        self.model_status.setVisible(bool(self.down) or (not ready and not self.proc))
         self.start.setVisible(not busy)
         self.edit_button.setVisible(not busy and bool(self.selected or self.prefs.value("lastReviewArgs")))
         if not self.down:
@@ -247,7 +270,7 @@ class Studio(QMainWindow):
             self.model_button.setText("模型已就绪" if ready else "下载模型")
         self.model_button.setEnabled(bool(self.down) or (not self.proc and not ready))
         self.start.setEnabled(bool(self.selected and ready and not busy))
-        for widget in (self.change_models, self.change_output, self.drop, self.mode, self.language, self.sound_labels):
+        for widget in (self.change_models, self.change_output, self.drop, self.mode, self.language, self.device, self.sound_labels):
             widget.setEnabled(not busy)
         self.cancel.setVisible(bool(self.proc))
         self.edit_button.setEnabled(not busy and bool(self.selected or self.prefs.value("lastReviewArgs")))
@@ -264,6 +287,7 @@ class Studio(QMainWindow):
         self.monitor.load(self.selected, self.language.currentData())
         self.drop.setToolTip(str(self.selected))
         self.last_output = None
+        self.device_status.hide()
         self.open_output.hide()
         self.bar.setValue(0)
         self.status.setText("已选择原视频。" if model_store.ready(self.models, self.sound_labels.isChecked())
@@ -300,17 +324,18 @@ class Studio(QMainWindow):
             self.bar.setValue(0)
             self.refresh()
 
-    def download(self):
+    def download(self, *, acceleration=False):
         if self.down:
             self.down.stop.set()
             self.model_button.setEnabled(False)
             self.status.setText("正在安全暂停，已写入的分块会保留。")
             return
-        self.down = ModelDownload(self.models, self, self.sound_labels.isChecked())
+        self.device_status.hide()
+        self.down = ModelDownload(self.models, self, self.sound_labels.isChecked(), acceleration)
         self.down.changed.connect(self.download_progress)
         self.down.finished.connect(self.download_finished)
         self.bar.setValue(0)
-        self.status.setText("正在连接模型下载源…")
+        self.status.setText("正在连接 GitHub 下载加速组件…" if acceleration else "正在连接模型下载源…")
         self.model_button.setText("暂停下载")
         self.refresh()
         self.down.start()
@@ -321,6 +346,8 @@ class Studio(QMainWindow):
 
     def download_finished(self):
         outcome, message = self.down.outcome
+        if self.down.acceleration:
+            self.gpu_installed = gpu_runtime.installed(gpu_runtime.storage())
         self.down.deleteLater()
         self.down = None
         self.refresh()
@@ -334,6 +361,7 @@ class Studio(QMainWindow):
         self.last_output = self.completion = self.staged = None
         self.cancelling = False
         self.failure = ""
+        self.device_status.hide()
         self.buffer = b""
         self.stderr = b""
         self.open_output.hide()
@@ -357,7 +385,8 @@ class Studio(QMainWindow):
 
     def worker_args(self):
         args = ["-B", str(ROOT / "app" / "win_worker.py"), str(self.selected), "--models", str(self.models),
-                "--language", self.language.currentData(), "--subtitle-mode", self.mode.currentData()]
+                "--language", self.language.currentData(), "--subtitle-mode", self.mode.currentData(),
+                "--device", self.device.currentData()]
         if not self.sound_labels.isChecked():
             args.append("--no-sound-labels")
         if self.output_dir:
@@ -366,6 +395,11 @@ class Studio(QMainWindow):
 
     def open_editor(self):
         args = self.worker_args() if self.selected else json.loads(self.prefs.value("lastReviewArgs"))
+        if not self.selected:
+            if "--device" in args:
+                args[args.index("--device") + 1] = self.device.currentData()
+            else:
+                args.extend(["--device", self.device.currentData()])
         if self.editor_proc and self.editor_args == args:
             if self.editor_url:
                 self.show_review(self.editor_url)
@@ -439,6 +473,9 @@ class Studio(QMainWindow):
                 self.completion = item
             elif "staging_dir" in item:
                 self.staged = Path(item["staging_dir"])
+            elif "device_status" in item:
+                self.device_status.setText(item["device_status"])
+                self.device_status.show()
             elif "error" in item:
                 self.failure = item["error"]
 

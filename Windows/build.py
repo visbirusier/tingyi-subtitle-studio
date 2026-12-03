@@ -129,11 +129,11 @@ def prepare():
     with ZipFile(next(CACHE.glob("imageio_ffmpeg*.whl"))) as z:
         name = next(x for x in z.namelist() if x.lower().endswith(".exe"))
         copy_member(z, name, native / "ffmpeg.exe")
-    with ZipFile(next(CACHE.glob("audio-v*.zip"))) as z:
+    with ZipFile(CACHE / next(f for f in files if f.startswith("audio-v") and f.endswith("-cpu-portable.zip"))) as z:
         for name in z.namelist():
             if "/" not in name and (name.endswith(".dll") or name == "audiocpp_server.exe"):
                 copy_member(z, name, native / "audio" / name)
-    with ZipFile(next(CACHE.glob("llama-b*.zip"))) as z:
+    with ZipFile(CACHE / next(f for f in files if f.startswith("llama-b") and f.endswith("-cpu-x64.zip"))) as z:
         for name in z.namelist():
             if name.endswith(".dll") and ("-impl" not in name or name == "llama-server-impl.dll") or name == "llama-server.exe":
                 copy_member(z, name, native / "translation" / name)
@@ -141,7 +141,8 @@ def prepare():
     for dll in (native / "audio").glob("*.dll"):
         if dll.name.startswith(("msvcp", "vcruntime", "vcomp")):
             shutil.copy2(dll, native / "translation")
-    for name in ("main.py", "monitor.py", "review_pane.py", "model_store.py", "models.json", "win_worker.py"):
+    for name in ("main.py", "monitor.py", "review_pane.py", "model_store.py", "models.json",
+                 "gpu_runtime.py", "cuda-packages.json", "win_worker.py"):
         shutil.copy2(WIN / name, app)
     for name in ("worker.py", "media.py", "timing.py", "currency.py", "sounds.py",
                  "project.py", "quality.py", "preview.py", "review.py", "review.html", "review.js"):
@@ -173,7 +174,7 @@ def release(compiler):
     (BUILD / "remove-files.nsh").write_text("\n".join(commands) + "\n", encoding="utf-8-sig")
     subprocess.run([compiler, "-V2", "-INPUTCHARSET", "UTF8", "-DBUILD=" + str(BUILD), str(WIN/"installer.nsi")],
                    check=True)
-    output = ROOT / "dist" / "听译字幕-1.4.1-Windows-x64-安装包.zip"
+    output = ROOT / "dist" / "听译字幕-1.5.0-Windows-x64-安装包.zip"
     output.parent.mkdir(exist_ok=True)
     temp = output.with_suffix(".tmp")
     with ZipFile(temp, "w", ZIP_STORED) as archive:
